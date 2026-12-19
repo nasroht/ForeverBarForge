@@ -5,6 +5,17 @@ local WARN_PREFIX   = "|cffffaa00[ForeverAltsMacros]|r "
 local ERR_PREFIX    = "|cffff4444[ForeverAltsMacros]|r "
 
 ns.API = type(ns.API) == "table" and ns.API or {}
+ns.API.version = 1
+ns.API.ready = false
+ns.API.savedVariablesLoaded = false
+if _G.ForeverAltsMacrosAPI ~= nil and _G.ForeverAltsMacrosAPI ~= ns.API then
+    error("Global API name ForeverAltsMacrosAPI is already in use.")
+end
+_G.ForeverAltsMacrosAPI = ns.API
+
+local apiQuietOutput = false
+local apiEventSubscribers = {}
+local apiSubscriptionSequence = 0
 
 local function RequireClientAPI(name)
     local api = _G[name]
@@ -81,15 +92,103 @@ function ns.API.GetActionText(slot)
 end
 
 local function Print(msg)
+    if apiQuietOutput then
+        return
+    end
     DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. tostring(msg))
 end
 
 local function Warn(msg)
+    if apiQuietOutput then
+        return
+    end
     DEFAULT_CHAT_FRAME:AddMessage(WARN_PREFIX .. tostring(msg))
 end
 
 local function Err(msg)
+    if apiQuietOutput then
+        return
+    end
     DEFAULT_CHAT_FRAME:AddMessage(ERR_PREFIX .. tostring(msg))
+end
+
+local function CopyData(value, seen)
+    if type(value) ~= "table" then
+        if value == nil or type(value) == "string" or type(value) == "number" or type(value) == "boolean" then
+            return value
+        end
+        return nil, "INVALID_DATA_VALUE"
+    end
+    if seen[value] then
+        return nil, "CYCLIC_DATA"
+    end
+    seen[value] = true
+    local copy = {}
+    for key, child in pairs(value) do
+        if type(key) ~= "string" and type(key) ~= "number" then
+            seen[value] = nil
+            return nil, "INVALID_DATA_KEY"
+        end
+        local childCopy, errCode = CopyData(child, seen)
+        if errCode then
+            seen[value] = nil
+            return nil, errCode
+        end
+        copy[key] = childCopy
+    end
+    seen[value] = nil
+    return copy
+end
+
+local function CloneDTO(value)
+    local copy, errCode = CopyData(value, {})
+    if errCode then
+        return nil, { code = errCode, detail = "Data could not be copied safely." }
+    end
+    return copy
+end
+
+local function EmitAPIEvent(eventName, payload)
+    local subscriptions = {}
+    for id, subscription in pairs(apiEventSubscribers) do
+        if subscription.event == eventName then
+            subscriptions[#subscriptions + 1] = { id = id, callback = subscription.callback }
+        end
+    end
+    for _, subscription in ipairs(subscriptions) do
+        if apiEventSubscribers[subscription.id] then
+            local ok, err = pcall(subscription.callback, eventName, CloneDTO(payload) or {})
+            if not ok then
+                local detail = string.format("API event subscriber %d failed for %s: %s",
+                    subscription.id, eventName, tostring(err))
+                ns.API.lastEventError = { event = eventName, subscriptionId = subscription.id, detail = detail }
+                DEFAULT_CHAT_FRAME:AddMessage(ERR_PREFIX .. detail)
+            end
+        end
+    end
+end
+
+function ns.API.Subscribe(eventName, callback)
+    if type(eventName) ~= "string" or eventName == "" then
+        return nil, "INVALID_ARGUMENT", "event name must be a non-empty string"
+    end
+    if type(callback) ~= "function" then
+        return nil, "INVALID_ARGUMENT", "callback must be a function"
+    end
+    apiSubscriptionSequence = apiSubscriptionSequence + 1
+    apiEventSubscribers[apiSubscriptionSequence] = {
+        event = eventName,
+        callback = callback,
+    }
+    return apiSubscriptionSequence
+end
+
+function ns.API.Unsubscribe(subscriptionId)
+    if type(subscriptionId) ~= "number" or not apiEventSubscribers[subscriptionId] then
+        return false, "NOT_SUBSCRIBED", "subscription ID is not active"
+    end
+    apiEventSubscribers[subscriptionId] = nil
+    return true
 end
 
 local function GetCharKey()
@@ -98,7 +197,7 @@ local function GetCharKey()
     return name .. "-" .. realm
 end
 
-local CURRENT_DB_SCHEMA_VERSION = 2
+local CURRENT_DB_SCHEMA_VERSION = 3
 local DB_MIGRATIONS = {
     [0] = function(db)
         db.keyOverrides = type(db.keyOverrides) == "table" and db.keyOverrides or {}
@@ -115,6 +214,13 @@ local DB_MIGRATIONS = {
     [1] = function(db)
         db.macroOwnerships = type(db.macroOwnerships) == "table" and db.macroOwnerships or {}
         db.rollbackSnapshots = type(db.rollbackSnapshots) == "table" and db.rollbackSnapshots or {}
+    end,
+    [2] = function(db)
+        db.profiles = type(db.profiles) == "table" and db.profiles or {}
+        db.profiles.layouts = type(db.profiles.layouts) == "table" and db.profiles.layouts or {}
+        db.profiles.bars = type(db.profiles.bars) == "table" and db.profiles.bars or {}
+        db.profiles.presets = type(db.profiles.presets) == "table" and db.profiles.presets or {}
+        db.characterClasses = type(db.characterClasses) == "table" and db.characterClasses or {}
     end,
 }
 
@@ -161,6 +267,17 @@ local function EnsureDB()
     if type(ForeverAltsMacrosDB.rollbackSnapshots) ~= "table" then
         ForeverAltsMacrosDB.rollbackSnapshots = {}
     end
+    if type(ForeverAltsMacrosDB.profiles) ~= "table" then
+        ForeverAltsMacrosDB.profiles = { layouts = {}, bars = {}, presets = {} }
+    end
+    for _, profileKind in ipairs({ "layouts", "bars", "presets" }) do
+        if type(ForeverAltsMacrosDB.profiles[profileKind]) ~= "table" then
+            ForeverAltsMacrosDB.profiles[profileKind] = {}
+        end
+    end
+    if type(ForeverAltsMacrosDB.characterClasses) ~= "table" then
+        ForeverAltsMacrosDB.characterClasses = {}
+    end
     if type(ForeverAltsMacrosDB.disableAutoPush) ~= "boolean" then
         ForeverAltsMacrosDB.disableAutoPush = false
     end
@@ -168,6 +285,12 @@ local function EnsureDB()
         ForeverAltsMacrosDB.autoApplyOnSpecSwap = false
     end
     local charKey = GetCharKey()
+    if type(UnitClass) == "function" then
+        local _, classToken = UnitClass("player")
+        if type(classToken) == "string" and classToken ~= "" then
+            ForeverAltsMacrosDB.characterClasses[charKey] = classToken
+        end
+    end
     if type(ForeverAltsMacrosDB.protectedKeys[charKey]) ~= "table" then
         ForeverAltsMacrosDB.protectedKeys[charKey] = {}
     end
@@ -632,9 +755,13 @@ local function CheckMacroModifierConflicts(entry, wowKey, bodyOverride)
     return conflicts
 end
 
-local function ResolveKeyTokenToSlot(keyToken, fixedSlot)
+local function ResolveKeyTokenToSlot(keyToken, fixedSlot, profileSlots)
     EnsureDB()
 
+    local profileSlot = type(profileSlots) == "table" and profileSlots[keyToken] or nil
+    if IsValidStaticSlot(profileSlot) then
+        return profileSlot, "BAR_PROFILE", keyToken, "exact"
+    end
     local slotOverride = ForeverAltsMacrosDB.slotOverrides[keyToken]
     if IsValidStaticSlot(slotOverride) then
         return slotOverride, "SLOT_OVERRIDE", keyToken, "exact"
@@ -2155,7 +2282,7 @@ local function ReadTalentTabPoints(tabIndex, activeGroup)
     return nil, nil
 end
 
-local function DetectActiveSpec(classToken, learnedSpells)
+local function DetectActiveSpec(classToken, learnedSpells, ignoreManualOverride)
     local charKey = EnsureDB()
     local trees = ns.CLASS_SPEC_TREES and ns.CLASS_SPEC_TREES[classToken]
     local blueprint = ns.CLASS_BLUEPRINTS and ns.CLASS_BLUEPRINTS[classToken]
@@ -2163,7 +2290,7 @@ local function DetectActiveSpec(classToken, learnedSpells)
 
     -- 1. Explicit manual per-character override (/fam spec <SPEC>)
     local manual = ForeverAltsMacrosDB.specOverrides[charKey]
-    if type(manual) == "string" and manual ~= "" then
+    if not ignoreManualOverride and type(manual) == "string" and manual ~= "" then
         return manual, "manual override", activeGroup, nil
     end
 
@@ -2305,12 +2432,74 @@ local function MergeSlotsWithSpec(blueprint, specKey, includeFallback)
     return merged, true
 end
 
+local function BuiltinLayoutProfileID(classToken, specKey)
+    return "builtin:layout:" .. classToken .. ":" .. (specKey or "BASE")
+end
+
+local function ResolveLayoutProfile(profileId, classToken)
+    if type(profileId) ~= "string" or profileId == "" then
+        return nil, "INVALID_PROFILE_ID"
+    end
+    EnsureDB()
+    local saved = ForeverAltsMacrosDB.profiles.layouts[profileId]
+    if saved then
+        if saved.classToken ~= classToken then
+            return nil, "PROFILE_CLASS_MISMATCH"
+        end
+        return saved
+    end
+    local builtinClass, builtinSpec = profileId:match("^builtin:layout:([A-Z]+):([%w_]+)$")
+    if builtinClass ~= classToken then
+        return nil, builtinClass and "PROFILE_CLASS_MISMATCH" or "PROFILE_NOT_FOUND"
+    end
+    local blueprint = ns.CLASS_BLUEPRINTS and ns.CLASS_BLUEPRINTS[builtinClass]
+    if not blueprint then
+        return nil, "PROFILE_NOT_FOUND"
+    end
+    local specKey = builtinSpec ~= "BASE" and builtinSpec or nil
+    if specKey and not (blueprint.specs and blueprint.specs[specKey]) then
+        return nil, "PROFILE_NOT_FOUND"
+    end
+    local slots = MergeSlotsWithSpec(blueprint, specKey)
+    return {
+        id = profileId,
+        name = specKey and (builtinClass .. " " .. specKey) or (builtinClass .. " Base"),
+        kind = "layout",
+        classToken = builtinClass,
+        specKey = specKey,
+        slots = slots,
+        readonly = true,
+    }
+end
+
+local function ResolveBarsProfile(profileId)
+    if type(profileId) ~= "string" or profileId == "" then
+        return nil, "INVALID_PROFILE_ID"
+    end
+    EnsureDB()
+    local profile = ForeverAltsMacrosDB.profiles.bars[profileId]
+    if not profile then
+        return nil, "PROFILE_NOT_FOUND"
+    end
+    local slots = {}
+    for _, cell in ipairs(profile.cells or {}) do
+        slots[cell.token] = cell.slot
+    end
+    return profile, slots
+end
+
 -- Flatten unified ClassData blueprint (+ active spec overrides) into Layer 1 (macros) and Layer 3 (spells).
-local function BuildPackForCurrentCharacter(learnedSpells)
+local function BuildPackForCurrentCharacter(learnedSpells, layoutProfile)
     local _, classToken = UnitClass("player")
     local blueprint = ns.CLASS_BLUEPRINTS and ns.CLASS_BLUEPRINTS[classToken]
     local specKey, specSource, activeGroup, treeSplit = DetectActiveSpec(classToken, learnedSpells)
     local activeSlots, usedSpecLayer = MergeSlotsWithSpec(blueprint, specKey)
+    if layoutProfile then
+        activeSlots = layoutProfile.slots
+        usedSpecLayer = layoutProfile.specKey ~= nil
+        specKey = layoutProfile.specKey
+        specSource = "saved layout profile"
+    end
     local macroEntries = {}
     local spellEntries = {}
 
@@ -2491,26 +2680,90 @@ local function CollectMissingLoaderAPIs(mode, macroEntries, spellEntries, learne
     return missing
 end
 
-local function RunLoader(mode)
-    if mode ~= "scan" then
+local publicPlanSequence = 0
+
+local function RunLoader(mode, options)
+    options = type(options) == "table" and options or {}
+    local planningOnly = mode == "plan"
+    if planningOnly then
+        mode = options.mode == "create" and "create" or "run"
+    end
+    local function fail(code, detail, errors)
+        local normalizedErrors = {}
+        for _, planError in ipairs(errors or {}) do
+            if type(planError) == "table" then
+                normalizedErrors[#normalizedErrors + 1] = planError
+            else
+                normalizedErrors[#normalizedErrors + 1] = {
+                    code = code,
+                    detail = tostring(planError),
+                }
+            end
+        end
+        if #normalizedErrors == 0 then
+            normalizedErrors[1] = { code = code, detail = detail }
+        end
+        local result = {
+            mode = mode,
+            success = false,
+            code = code,
+            detail = detail,
+            errors = normalizedErrors,
+        }
+        ns.LAST_LOADER_RESULT = result
+        if planningOnly or mode == "scan" then
+            publicPlanSequence = publicPlanSequence + 1
+            ns.LAST_PLAN = {
+                id = publicPlanSequence,
+                version = 1,
+                mode = mode,
+                validated = false,
+                classToken = type(UnitClass) == "function" and select(2, UnitClass("player")) or nil,
+                errors = normalizedErrors,
+            }
+            EmitAPIEvent("PLAN_UPDATED", ns.LAST_PLAN)
+        end
+        return result
+    end
+
+    if mode ~= "scan" or planningOnly then
         ns.LAST_LOADER_RESULT = nil
     end
-    if mode ~= "scan" then
+    ns.LAST_PLAN = nil
+    if mode ~= "scan" and not planningOnly then
         if type(InCombatLockdown) ~= "function" then
             Err("Required WoW API unavailable: InCombatLockdown.")
-            return
+            return fail("UNSUPPORTED_API", "InCombatLockdown is unavailable.")
         end
         if InCombatLockdown() then
             Err("Cannot create or place macros while in combat. Leave combat and run /loadmacros again.")
-            return
+            return fail("COMBAT_LOCKDOWN", "Leave combat before applying macros or actions.")
         end
     end
 
     local learnedSpells, scannedAny = BuildLearnedSpellSet()
-    local classToken, blueprint, macroEntries, spellEntries, specInfo = BuildPackForCurrentCharacter(learnedSpells)
+    local _, currentClassToken = UnitClass("player")
+    local layoutProfile, profileError
+    if options.layoutProfileId then
+        layoutProfile, profileError = ResolveLayoutProfile(options.layoutProfileId, currentClassToken)
+        if not layoutProfile then
+            Err("Layout profile unavailable: " .. tostring(profileError) .. ".")
+            return fail(profileError, "The selected layout profile is unavailable for this class.")
+        end
+    end
+    local barsProfile, profileSlots
+    if options.barProfileId then
+        barsProfile, profileSlots = ResolveBarsProfile(options.barProfileId)
+        if not barsProfile then
+            Err("Bars profile unavailable: " .. tostring(profileSlots) .. ".")
+            return fail(profileSlots, "The selected bars profile is unavailable.")
+        end
+    end
+    local classToken, blueprint, macroEntries, spellEntries, specInfo =
+        BuildPackForCurrentCharacter(learnedSpells, layoutProfile)
     if not blueprint then
         Err("No blueprint found for class: " .. tostring(classToken))
-        return
+        return fail("NO_BLUEPRINT", "No blueprint found for class: " .. tostring(classToken))
     end
     local entryShapeErrors = ValidateLoaderEntryShapes(macroEntries, spellEntries)
     if #entryShapeErrors > 0 then
@@ -2519,7 +2772,7 @@ local function RunLoader(mode)
         end
         Print(string.format("Plan validation blocked: %d malformed entry/entries; no macros or action bars were changed.",
             #entryShapeErrors))
-        return
+        return fail("PLAN_ENTRY_INVALID", "One or more plan entries are malformed.", entryShapeErrors)
     end
 
     local charName = UnitName("player") or "Unknown"
@@ -2557,13 +2810,16 @@ local function RunLoader(mode)
     }
     local function PlanEntries(entries, layer, layerPlan)
         for _, entry in ipairs(entries or {}) do
-            local slot, command, matched, confidence = ResolveKeyTokenToSlot(entry.key, entry.slot)
+            local slot, command, matched, confidence =
+                ResolveKeyTokenToSlot(entry.key, entry.slot, profileSlots)
             local source = "unresolved"
             local reason
             if command == "SLOT_OVERRIDE" then
                 source = "slot override"
             elseif command == "FIXED_SLOT" then
                 source = "fixed slot"
+            elseif command == "BAR_PROFILE" then
+                source = "bars profile"
             elseif slot then
                 source = "binding"
             end
@@ -2581,11 +2837,9 @@ local function RunLoader(mode)
                 role = entry.role,
                 label = entry.name or (type(entry.spells) == "table" and table.concat(entry.spells, " / "))
                     or (entry.itemID and tostring(entry.itemID)),
-                ownership = entry.ownership or (layer == "A" and "universal" or nil),
-                ownerClass = entry.ownerClass,
-                ownerCharacter = entry.ownerCharacter,
                 ownership = entry.ownership,
                 ownerClass = entry.ownerClass,
+                ownerCharacter = entry.ownerCharacter,
                 slot = slot,
                 command = command,
                 matched = matched,
@@ -2673,14 +2927,33 @@ local function RunLoader(mode)
                 "Plan validation blocked: %d symbolic key collision(s); no macros or action bars were changed.",
                 #planKeyCollisions))
         end
-        return
+        local collisions = {}
+        for _, collision in ipairs(planCollisions) do
+            collisions[#collisions + 1] = {
+                code = "PLAN_SLOT_COLLISION",
+                slot = collision.slot,
+                first = DescribePlanEntry(collision.first),
+                second = DescribePlanEntry(collision.second),
+            }
+        end
+        for _, collision in ipairs(planKeyCollisions) do
+            collisions[#collisions + 1] = {
+                code = "PLAN_KEY_COLLISION",
+                token = collision.first.token,
+                firstSlot = collision.first.slot,
+                secondSlot = collision.second.slot,
+            }
+        end
+        return fail(#planCollisions > 0 and "PLAN_SLOT_COLLISION" or "PLAN_KEY_COLLISION",
+            "The plan contains conflicting physical slots or symbolic keys.", collisions)
     end
 
     local missingAPIs = CollectMissingLoaderAPIs(mode, macroEntries, spellEntries, learnedSpells, actionPlan)
     if #missingAPIs > 0 then
         Err("Required WoW API unavailable: " .. table.concat(missingAPIs, ", ")
             .. ". No macros or action bars were changed.")
-        return
+        return fail("UNSUPPORTED_API", "Required WoW API unavailable: " .. table.concat(missingAPIs, ", "),
+            missingAPIs)
     end
 
     local characterKey = EnsureDB()
@@ -2688,32 +2961,94 @@ local function RunLoader(mode)
         macroEntries, classToken, characterKey, learnedSpells, scannedAny, druidForms)
     if #macroPlanErrors > 0 then
         local report = mode == "scan" and Warn or Err
+        local hasUntrackedOwnershipConflict = false
         for _, validationError in ipairs(macroPlanErrors) do
             report("[PLAN_MACRO_INVALID] " .. validationError)
+            if validationError:find("ownership_conflict:", 1, true)
+                and validationError:find("(untracked owner)", 1, true) then
+                hasUntrackedOwnershipConflict = true
+            end
         end
         if mode ~= "scan" then
             Print(string.format(
                 "Plan validation blocked: %d macro validation/ownership conflict(s); no macros or action bars were changed.",
                 #macroPlanErrors))
-            return
+            if hasUntrackedOwnershipConflict then
+                Print("Remediation: use /fam adopt <macro name> or /fam adopt all to claim untracked pack-named macros, then rerun.")
+            end
+            return fail("PLAN_VALIDATION_FAILED", "Macro plan validation failed.", macroPlanErrors)
         end
     end
 
-    actionPlan.validated = true
-    if not actionPlan.validated then
+    actionPlan.validated = #macroPlanErrors == 0
+    if not actionPlan.validated and mode ~= "scan" then
         Err("Plan validation failed; no macros or action bars were changed.")
-        return
+        return fail("PLAN_VALIDATION_FAILED", "Macro plan validation failed.", macroPlanErrors)
+    end
+    if planningOnly or mode == "scan" or mode == "run" or mode == "create" then
+        publicPlanSequence = publicPlanSequence + 1
+        local publicPlan = {
+            id = publicPlanSequence,
+            version = 1,
+            mode = mode,
+            validated = #planCollisions == 0 and #planKeyCollisions == 0 and #macroPlanErrors == 0
+                and #missingAPIs == 0,
+            classToken = classToken,
+            activeSpec = specInfo.key,
+            specSource = specInfo.source,
+            dualSpecGroup = specInfo.activeGroup,
+            layoutProfileId = options.layoutProfileId,
+            barProfileId = options.barProfileId,
+            layers = actionPlan,
+            errors = {},
+        }
+        for _, collision in ipairs(planCollisions) do
+            publicPlan.errors[#publicPlan.errors + 1] = {
+                code = "PLAN_SLOT_COLLISION",
+                slot = collision.slot,
+                first = DescribePlanEntry(collision.first),
+                second = DescribePlanEntry(collision.second),
+            }
+        end
+        for _, collision in ipairs(planKeyCollisions) do
+            publicPlan.errors[#publicPlan.errors + 1] = {
+                code = "PLAN_KEY_COLLISION",
+                token = collision.first.token,
+                firstSlot = collision.first.slot,
+                secondSlot = collision.second.slot,
+            }
+        end
+        for _, validationError in ipairs(macroPlanErrors) do
+            publicPlan.errors[#publicPlan.errors + 1] = {
+                code = "PLAN_VALIDATION_FAILED",
+                detail = validationError,
+            }
+        end
+        for _, missingAPI in ipairs(missingAPIs) do
+            publicPlan.errors[#publicPlan.errors + 1] = {
+                code = "UNSUPPORTED_API",
+                api = missingAPI,
+            }
+        end
+        ns.LAST_PLAN = CloneDTO(publicPlan)
+        EmitAPIEvent("PLAN_UPDATED", ns.LAST_PLAN)
+        if planningOnly then
+            return ns.LAST_PLAN
+        end
     end
     local mutationSnapshot = BeginMutationSnapshot(mode, actionPlan)
 
     if mode == "run" then
+        local warnedFallbackTokens = {}
         local plans = { actionPlan.macros, actionPlan.autopilot, actionPlan.spells, actionPlan.items }
         for _, layerPlan in ipairs(plans) do
             for _, planEntry in ipairs(layerPlan) do
-                if planEntry.confidence == "fallback" then
+                local token = tostring(planEntry.token)
+                if planEntry.confidence == "fallback" and not warnedFallbackTokens[token] then
+                    warnedFallbackTokens[token] = true
                     Warn(string.format(
                         "[WARNING][FALLBACK_SLOT] [%s] inferred slot %d from %s; verify with /fam scan or pin it with /fam slot.",
-                        tostring(planEntry.token), planEntry.slot, planEntry.source))
+                        token, planEntry.slot, planEntry.source))
                 end
             end
         end
@@ -3145,6 +3480,12 @@ local function RunLoader(mode)
             #macroEntries, unlearnedSkipped, unbound, modifierConflicts,
             apSkipped, spellsSkipped, itemsSkipped, protectedSkipped
         ))
+        ns.LAST_LOADER_RESULT = {
+            mode = "scan",
+            success = ns.LAST_PLAN and ns.LAST_PLAN.validated == true,
+            errors = 0,
+            unbound = unbound + apUnbound + spellsUnbound + itemsUnbound,
+        }
     elseif mode == "create" then
         Print(string.format(
             "Macros saved (bar placement skipped): Char +%d/~%d (%d/%d) | General +%d/~%d, Overflow +%d/~%d (%d/%d) | Unlearned skipped: %d | Errors: %d.",
@@ -3157,6 +3498,7 @@ local function RunLoader(mode)
             success = errors == 0,
             errors = errors,
             unbound = 0,
+            planId = ns.LAST_PLAN and ns.LAST_PLAN.id or nil,
         }
         if errors > 0 then
             Warn(string.format("[RESULT] Partial failure: %d macro operation(s) failed.", errors))
@@ -3188,6 +3530,7 @@ local function RunLoader(mode)
             success = errors == 0 and totalUnbound == 0,
             errors = errors,
             unbound = totalUnbound,
+            planId = ns.LAST_PLAN and ns.LAST_PLAN.id or nil,
         }
         if ns.LAST_LOADER_RESULT.success then
             Print("[RESULT] All required entries completed successfully.")
@@ -3204,6 +3547,7 @@ local function RunLoader(mode)
         Print("  /fam slot <token> <1..72|145..180>   (e.g. /fam slot SV 61)")
         Print("  /fam bars                            (inspect detected action bar slots & bindings)")
     end
+    return ns.LAST_LOADER_RESULT
 end
 
 -- Cross-class role matrix & automated blueprint consistency audit (/fam matrix).
@@ -3602,9 +3946,18 @@ end
 
 -- Bugfix #2: Strictly cleans ONLY pack-owned unlearned macros (never removes custom user macros).
 local function CleanUnlearnedPackMacros()
+    if type(InCombatLockdown) ~= "function" then
+        return { success = false, code = "UNSUPPORTED_API", detail = "InCombatLockdown is unavailable." }
+    end
     if InCombatLockdown() then
         Err("Cannot remove actions from bars while in combat. Leave combat and run /fam clean again.")
-        return
+        return { success = false, code = "COMBAT_LOCKDOWN", detail = "Leave combat before cleaning actions." }
+    end
+    if not ns.API.IsAvailable("GetActionInfo") or type(PickupAction) ~= "function" then
+        return { success = false, code = "UNSUPPORTED_API", detail = "Action lookup or removal API is unavailable." }
+    end
+    if type(ClearCursor) ~= "function" then
+        return { success = false, code = "UNSUPPORTED_API", detail = "ClearCursor is unavailable." }
     end
 
     local learnedSpells, scannedAny = BuildLearnedSpellSet()
@@ -3650,6 +4003,7 @@ local function CleanUnlearnedPackMacros()
 
     Print(string.format("Clean complete: removed %d unlearned pack macro(s) from static bars (custom macros untouched).",
         removed))
+    return { success = true, removed = removed }
 end
 
 local function PrintHelp()
@@ -3664,6 +4018,7 @@ local function PrintHelp()
     Print("  /fam clean               Remove unlearned pack macros from static bars (never touches custom macros)")
     Print("  /fam create              Create/update learned macros only (do not touch action bars)")
     Print("  /fam bars                Inspect detected Blizzard/Ellesmere/addon bar buttons & keybinds")
+    Print("  /fam adopt <name|all>    Claim untracked macros with names used by this class's pack")
     Print("  /fam map <tok> <key>     Map blueprint token (e.g. |, \\, +) to a WoW key")
     Print("  /fam spec [auto|<SPEC>]  Show detected spec or override active spec (e.g. /fam spec HOLY)")
     Print("  /fam autopush [on|off]   Optionally enforce autoPushSpellToActionBar 0 on login & spec swaps")
@@ -3837,8 +4192,9 @@ local function RestoreActionChanges(changes, ready, macroChanges)
             elseif PickupPreviousAction(change.before, macroChanges)
                 and type(GetCursorInfo) == "function" and GetCursorInfo() then
                 PlaceAction(change.slot)
-                if not GetCursorInfo() and ActionStatesEqual(change.before, CaptureActionState(change.slot)) then
-                    ClearCursor()
+                local restoredOk = ActionStatesEqual(change.before, CaptureActionState(change.slot))
+                ClearCursor()
+                if restoredOk then
                     restored = restored + 1
                 else
                     skipped = skipped + 1
@@ -3891,11 +4247,11 @@ local function RunRollback()
     local snapshot = ForeverAltsMacrosDB.rollbackSnapshots[charKey]
     if type(snapshot) ~= "table" then
         Print("No rollback snapshot is available for " .. charKey .. ".")
-        return
+        return { success = false, code = "SNAPSHOT_UNAVAILABLE", detail = "No rollback snapshot is available." }
     end
     if type(InCombatLockdown) ~= "function" or InCombatLockdown() then
         Err("Rollback requires the player to be out of combat.")
-        return
+        return { success = false, code = "COMBAT_LOCKDOWN", detail = "Rollback requires leaving combat." }
     end
     local macroChanges = type(snapshot.macros) == "table" and snapshot.macros or {}
     local actionChanges = type(snapshot.actions) == "table" and snapshot.actions or {}
@@ -3958,11 +4314,16 @@ local function RunRollback()
     end
     if #missing > 0 then
         Err("Rollback unavailable; missing required API: " .. table.concat(missing, ", ") .. ".")
-        return
+        return {
+            success = false,
+            code = "UNSUPPORTED_API",
+            detail = "Rollback requires unavailable client APIs.",
+            missingAPIs = missing,
+        }
     end
     if blockedReason then
         Err("Rollback aborted without changes: " .. blockedReason .. ".")
-        return
+        return { success = false, code = "ROLLBACK_UNSAFE", detail = blockedReason }
     end
 
     local actionRestored, actionSkipped, actionFailed =
@@ -3971,7 +4332,14 @@ local function RunRollback()
         Warn(string.format(
             "Rollback paused: restored %d action slot(s), but %d could not be restored; macro changes were left untouched.",
             actionRestored, actionFailed))
-        return
+        return {
+            success = false,
+            code = "ROLLBACK_PARTIAL",
+            detail = "Action restoration failed; macro state was left untouched.",
+            restoredActions = actionRestored,
+            failedActions = actionFailed,
+            snapshotAvailable = true,
+        }
     end
     local macroRestored, macroSkipped = RestoreMacroChanges(macroChanges)
     local ownerRestored, ownerSkipped = RestoreMacroOwnerMap({
@@ -3988,13 +4356,1076 @@ local function RunRollback()
             "Rollback partially complete: restored %d macro(s), %d action slot(s), %d ownership record(s); skipped %d changed or unsupported item(s).",
             macroRestored, actionRestored, ownerRestored, skipped))
     end
+    local result = {
+        success = skipped == 0,
+        restoredMacros = macroRestored,
+        restoredActions = actionRestored,
+        restoredOwnership = ownerRestored,
+        skipped = skipped,
+        snapshotAvailable = false,
+    }
+    if skipped > 0 then
+        result.code = "ROLLBACK_PARTIAL"
+    end
+    return result
+end
+
+local function RunWithAPIOutput(output, callback)
+    local previousQuiet = apiQuietOutput
+    apiQuietOutput = output ~= "chat"
+    local ok, result = pcall(callback)
+    apiQuietOutput = previousQuiet
+    if not ok then
+        error(result, 0)
+    end
+    return result
+end
+
+local function APIError(code, detail, extra)
+    local result = { success = false, code = code, detail = detail }
+    if type(extra) == "table" then
+        for key, value in pairs(extra) do
+            result[key] = value
+        end
+    end
+    return result
+end
+
+local function IsNonEmptyString(value)
+    return type(value) == "string" and value:match("%S") ~= nil
+end
+
+local function ProfileStorageKey(kind)
+    if type(kind) ~= "string" then
+        return nil
+    end
+    local normalized = kind:lower():gsub("[%s_%-]", "")
+    if normalized == "layout" or normalized == "layouts" then return "layouts" end
+    if normalized == "bar" or normalized == "bars" or normalized == "bargrid" or normalized == "bargrids" then
+        return "bars"
+    end
+    if normalized == "preset" or normalized == "presets" then return "presets" end
+    return nil
+end
+
+local function IsValidProfileID(profileId)
+    return IsNonEmptyString(profileId)
+        and #profileId <= 80
+        and profileId:match("^[%w_%.%-]+$") ~= nil
+        and profileId:sub(1, 8) ~= "builtin:"
+end
+
+local function ClassSupportsSpec(classToken, specKey)
+    if not specKey then
+        return true
+    end
+    for _, candidate in ipairs(ns.CLASS_SPEC_TREES and ns.CLASS_SPEC_TREES[classToken] or {}) do
+        if candidate == specKey then
+            return true
+        end
+    end
+    return false
+end
+
+local function GetBlueprintSlots(classToken, specKey, options)
+    options = type(options) == "table" and options or {}
+    classToken = type(classToken) == "string" and classToken:upper() or nil
+    local blueprint = classToken and ns.CLASS_BLUEPRINTS and ns.CLASS_BLUEPRINTS[classToken]
+    if not blueprint then
+        return nil, "UNKNOWN_CLASS"
+    end
+    specKey = specKey and NormalizeSpecToken(specKey) or nil
+    if specKey == "BASE" then
+        specKey = nil
+    end
+    if specKey and not ClassSupportsSpec(classToken, specKey) then
+        return nil, "UNKNOWN_SPEC"
+    end
+    local slots, usedSpecLayer
+    if options.profileId or options.layoutProfileId then
+        local profile, errCode = ResolveLayoutProfile(options.profileId or options.layoutProfileId, classToken)
+        if not profile then
+            return nil, errCode
+        end
+        if profile.specKey and specKey and profile.specKey ~= specKey then
+            return nil, "PROFILE_SPEC_MISMATCH"
+        end
+        slots = profile.slots
+        usedSpecLayer = profile.specKey ~= nil
+        specKey = profile.specKey
+    else
+        slots, usedSpecLayer = MergeSlotsWithSpec(blueprint, specKey, options.includeFallback)
+    end
+    local copied, copyError = CopyData(slots, {})
+    if copyError then
+        return nil, copyError
+    end
+    return copied, nil, classToken, specKey, usedSpecLayer
+end
+
+function ns.API.IsReady()
+    return ns.API.ready == true and ns.API.version == 1
+end
+
+function ns.API.IsSavedVariablesReady()
+    return ns.API.IsReady() and ns.API.savedVariablesLoaded == true
+end
+
+function ns.API.GetCharacterContext()
+    local charKey = EnsureDB()
+    local characterName = UnitName("player") or "Unknown"
+    local realm = (type(GetRealmName) == "function" and GetRealmName()) or "Realm"
+    local _, classToken = UnitClass("player")
+    local learnedSpells = BuildLearnedSpellSet()
+    local autoSpec, autoSource, activeGroup, treeSplit = DetectActiveSpec(classToken, learnedSpells, true)
+    local manualSpec = ForeverAltsMacrosDB.specOverrides[charKey]
+    local classBlueprint = ns.CLASS_BLUEPRINTS and ns.CLASS_BLUEPRINTS[classToken]
+    return {
+        characterKey = charKey,
+        characterName = characterName,
+        realm = realm,
+        classToken = classToken,
+        activeSpec = manualSpec or autoSpec,
+        autoSpec = autoSpec,
+        specSource = manualSpec and "manual override" or autoSource,
+        autoSpecSource = autoSource,
+        dualSpecGroup = activeGroup,
+        talentSplit = treeSplit,
+        isManualSpec = manualSpec ~= nil,
+        hasMana = IsManaClass(classToken),
+        autopilotReserve = GetAutopilotReservedSlots(classToken),
+        hasSpecBlueprint = classBlueprint ~= nil and classBlueprint.specs ~= nil,
+        inCombat = type(InCombatLockdown) == "function" and InCombatLockdown() or false,
+        overrides = {
+            key = CloneDTO(ForeverAltsMacrosDB.keyOverrides) or {},
+            slot = CloneDTO(ForeverAltsMacrosDB.slotOverrides) or {},
+            spec = manualSpec,
+            protectedKeys = CloneDTO(ForeverAltsMacrosDB.protectedKeys[charKey]) or {},
+        },
+        settings = {
+            autoPushEnabled = not ForeverAltsMacrosDB.disableAutoPush,
+            autoSwapEnabled = ForeverAltsMacrosDB.autoApplyOnSpecSwap,
+        },
+    }
+end
+
+function ns.API.ListProfiles(kind)
+    local storageKey = ProfileStorageKey(kind)
+    if not storageKey then
+        return nil, "INVALID_PROFILE_KIND", "Use layouts, bars, or presets."
+    end
+    EnsureDB()
+    local profiles = {}
+    if storageKey == "layouts" then
+        local classTokens = {}
+        for classToken in pairs(ns.CLASS_BLUEPRINTS or {}) do
+            classTokens[#classTokens + 1] = classToken
+        end
+        table.sort(classTokens)
+        for _, classToken in ipairs(classTokens) do
+            profiles[#profiles + 1] = {
+                id = BuiltinLayoutProfileID(classToken, nil),
+                name = classToken .. " Base",
+                kind = "layout",
+                classToken = classToken,
+                specKey = nil,
+                readonly = true,
+            }
+            for _, specKey in ipairs(ns.CLASS_SPEC_TREES[classToken] or {}) do
+                profiles[#profiles + 1] = {
+                    id = BuiltinLayoutProfileID(classToken, specKey),
+                    name = classToken .. " " .. specKey,
+                    kind = "layout",
+                    classToken = classToken,
+                    specKey = specKey,
+                    readonly = true,
+                }
+            end
+        end
+    end
+    for id, profile in pairs(ForeverAltsMacrosDB.profiles[storageKey]) do
+        local dto = CloneDTO(profile)
+        dto.id = id
+        dto.name = profile.name or id
+        dto.kind = storageKey == "layouts" and "layout" or (storageKey == "bars" and "bars" or "preset")
+        dto.readonly = false
+        profiles[#profiles + 1] = dto
+    end
+    table.sort(profiles, function(left, right) return left.id < right.id end)
+    return profiles
+end
+
+function ns.API.GetMergedBlueprint(classToken, specKey, options)
+    options = type(options) == "table" and options or {}
+    local slots, errCode, normalizedClass, normalizedSpec, usedSpecLayer =
+        GetBlueprintSlots(classToken, specKey, options)
+    if not slots then
+        return nil, errCode, "The requested class, spec, or layout profile is unavailable."
+    end
+    return {
+        classToken = normalizedClass,
+        specKey = normalizedSpec,
+        usedSpecLayer = usedSpecLayer,
+        slots = slots,
+        includesFallbackFloor = options == nil or options.includeFallback ~= false,
+    }
+end
+
+function ns.API.GetMatrixReport(options)
+    options = type(options) == "table" and options or {}
+    if options.output == "chat" or options.filterRole or not ns.LAST_MATRIX_AUDIT then
+        RunWithAPIOutput(options.output, function()
+            ns.LAST_MATRIX_AUDIT = PrintRoleMatrix(options.filterRole)
+        end)
+    end
+    local report, err = CloneDTO(ns.LAST_MATRIX_AUDIT)
+    if not report then
+        return nil, err.code, err.detail
+    end
+    return report
+end
+
+function ns.API.GetBindingMap(options)
+    options = type(options) == "table" and options or {}
+    local context = ns.API.GetCharacterContext()
+    local classToken = options.classToken or context.classToken
+    local specKey = options.specKey
+    if specKey == nil and options.classToken == nil then
+        specKey = context.activeSpec
+    end
+    local slots, errCode, normalizedClass, normalizedSpec =
+        GetBlueprintSlots(classToken, specKey, options)
+    if not slots then
+        return nil, errCode, "The requested binding-map class, spec, or profile is unavailable."
+    end
+    local profileSlots
+    if options.barProfileId then
+        local _, slotMapOrError = ResolveBarsProfile(options.barProfileId)
+        if type(slotMapOrError) ~= "table" then
+            return nil, slotMapOrError or "PROFILE_NOT_FOUND", "The requested bars profile does not exist."
+        end
+        profileSlots = slotMapOrError
+    end
+    local bindingMap = {}
+    local function appendBinding(slotDef, layer, kind)
+        local slot, command, matched, confidence = ResolveKeyTokenToSlot(
+            slotDef.key, slotDef.slot, profileSlots)
+        local source = "unresolved"
+        if command == "SLOT_OVERRIDE" then
+            source = "slot override"
+        elseif command == "BAR_PROFILE" then
+            source = "bars profile"
+        elseif command == "FIXED_SLOT" then
+            source = "fixed slot"
+        elseif slot then
+            source = "binding"
+        end
+        bindingMap[#bindingMap + 1] = {
+            token = slotDef.key,
+            role = slotDef.role,
+            wowBinding = command ~= "BAR_PROFILE" and type(matched) == "string" and matched or nil,
+            bindingCommand = command,
+            slot = slot,
+            confidence = confidence or "unresolved",
+            source = source,
+            layer = layer,
+            kind = kind or (slotDef.macro and "macro" or (slotDef.spells and "spell" or "empty")),
+            specOverride = slotDef.specOverride,
+            isSpecFallback = slotDef.isSpecFallback == true,
+        }
+    end
+    for _, slotDef in ipairs(slots) do
+        appendBinding(slotDef, "class")
+    end
+    for _, entry in ipairs(ns.GENERAL_MACROS or {}) do
+        appendBinding(entry, "universal", "macro")
+    end
+    for _, entry in ipairs(ns.AUTOPILOT_MACROS or {}) do
+        appendBinding(entry, "autopilot", "macro")
+    end
+    for _, entry in ipairs(ns.UNIVERSAL_SPELLS or {}) do
+        appendBinding(entry, "universal", "spell")
+    end
+    for _, entry in ipairs(ns.UNIVERSAL_ITEMS or {}) do
+        appendBinding(entry, "universal", "item")
+    end
+    return {
+        classToken = normalizedClass,
+        specKey = normalizedSpec,
+        bindings = bindingMap,
+    }
+end
+
+function ns.API.GetActionBarState(options)
+    options = type(options) == "table" and options or {}
+    if not ns.API.IsAvailable("GetActionInfo") then
+        if options.output == "chat" then
+            Err("UNSUPPORTED_API: GetActionInfo is unavailable.")
+        end
+        return nil, "UNSUPPORTED_API", "GetActionInfo is unavailable."
+    end
+    local actions = {}
+    for slot = 1, 180 do
+        if IsValidStaticSlot(slot) then
+            local actionType, actionID = ns.API.GetActionInfo(slot)
+            if actionType then
+                local action = { slot = slot, actionType = actionType, actionID = actionID }
+                if actionType == "macro" then
+                    action.name = GetSlotMacroName(slot, actionID)
+                elseif actionType == "spell" then
+                    action.name = GetSpellNameByID(actionID)
+                elseif actionType == "item" then
+                    action.name = GetItemNameByID(actionID)
+                end
+                actions[#actions + 1] = action
+            end
+        end
+    end
+    if options.output == "chat" then
+        RunWithAPIOutput("chat", InspectActionBars)
+    end
+    return actions
+end
+
+function ns.API.GetRosterCapacity(rosterClassTokens, gridRows, gridCols)
+    if type(rosterClassTokens) ~= "table" or #rosterClassTokens == 0 then
+        return nil, "INVALID_ROSTER", "Provide at least one class token."
+    end
+    if type(gridRows) ~= "number" or gridRows < 1 or gridRows ~= math.floor(gridRows)
+        or type(gridCols) ~= "number" or gridCols < 1 or gridCols ~= math.floor(gridCols) then
+        return nil, "INVALID_GRID", "Grid rows and columns must be positive integers."
+    end
+    local perClassCapacity = gridRows * gridCols
+    local totalDemand, totalCapacity = 0, 0
+    local classes, overflowTray = {}, {}
+    for _, classToken in ipairs(rosterClassTokens) do
+        classToken = type(classToken) == "string" and classToken:upper() or nil
+        local blueprint = classToken and ns.CLASS_BLUEPRINTS and ns.CLASS_BLUEPRINTS[classToken]
+        if not blueprint then
+            return nil, "UNKNOWN_CLASS", "Roster includes an unknown class token."
+        end
+        local demandSlots = MergeSlotsWithSpec(blueprint, nil)
+        local demandEntries = {}
+        for _, slotDef in ipairs(demandSlots) do
+            demandEntries[#demandEntries + 1] = slotDef
+        end
+        for _, entry in ipairs(ns.GENERAL_MACROS or {}) do demandEntries[#demandEntries + 1] = entry end
+        for _, entry in ipairs(ns.AUTOPILOT_MACROS or {}) do demandEntries[#demandEntries + 1] = entry end
+        for _, entry in ipairs(ns.UNIVERSAL_SPELLS or {}) do demandEntries[#demandEntries + 1] = entry end
+        for _, entry in ipairs(ns.UNIVERSAL_ITEMS or {}) do demandEntries[#demandEntries + 1] = entry end
+        local demand = #demandEntries
+        local overflow = math.max(0, demand - perClassCapacity)
+        totalDemand = totalDemand + demand
+        totalCapacity = totalCapacity + perClassCapacity
+        classes[#classes + 1] = {
+            classToken = classToken,
+            demand = demand,
+            capacity = perClassCapacity,
+            overflow = overflow,
+        }
+        for index = perClassCapacity + 1, demand do
+            local slotDef = demandEntries[index]
+            overflowTray[#overflowTray + 1] = {
+                classToken = classToken,
+                token = slotDef.key,
+                role = slotDef.role,
+                index = index,
+            }
+        end
+    end
+    return {
+        classes = classes,
+        totalDemand = totalDemand,
+        totalCapacity = totalCapacity,
+        totalOverflow = math.max(0, totalDemand - totalCapacity),
+        overflowTray = overflowTray,
+        gridRows = gridRows,
+        gridCols = gridCols,
+    }
+end
+
+local function SnapshotFingerprint(snapshot)
+    local function canonical(value)
+        if type(value) ~= "table" then
+            return type(value) .. ":" .. tostring(value)
+        end
+        local keys = {}
+        for key in pairs(value) do
+            keys[#keys + 1] = key
+        end
+        table.sort(keys, function(left, right) return tostring(left) < tostring(right) end)
+        local parts = {}
+        for _, key in ipairs(keys) do
+            parts[#parts + 1] = canonical(key) .. "=" .. canonical(value[key])
+        end
+        return "{" .. table.concat(parts, ";") .. "}"
+    end
+    local hash = 5381
+    local serialized = canonical(snapshot)
+    for index = 1, #serialized do
+        hash = (hash * 33 + serialized:byte(index)) % 4294967296
+    end
+    return string.format("%08x", hash)
+end
+
+function ns.API.GetRollbackInfo(charKey)
+    EnsureDB()
+    charKey = charKey or GetCharKey()
+    local snapshot = ForeverAltsMacrosDB.rollbackSnapshots[charKey]
+    local macroCount = type(snapshot) == "table" and type(snapshot.macros) == "table" and #snapshot.macros or 0
+    local actionCount = type(snapshot) == "table" and type(snapshot.actions) == "table" and #snapshot.actions or 0
+    local ownershipCount = 0
+    if type(snapshot) == "table" then
+        local keys = {}
+        for key in pairs(snapshot.ownersBefore or {}) do keys[key] = true end
+        for key in pairs(snapshot.ownersAfter or {}) do keys[key] = true end
+        for key in pairs(keys) do
+            if not SameMacroOwner(snapshot.ownersBefore[key], snapshot.ownersAfter[key]) then
+                ownershipCount = ownershipCount + 1
+            end
+        end
+    end
+    local inCombat = type(InCombatLockdown) == "function" and InCombatLockdown() or false
+    return {
+        characterKey = charKey,
+        available = type(snapshot) == "table" and (macroCount + actionCount + ownershipCount > 0),
+        macroChanges = macroCount,
+        actionChanges = actionCount,
+        ownershipChanges = ownershipCount,
+        fingerprint = type(snapshot) == "table" and SnapshotFingerprint(snapshot) or nil,
+        inCombat = inCombat,
+        canRollback = type(snapshot) == "table" and not inCombat,
+    }
+end
+
+local function EmitStateChanged(changeType, detail)
+    EmitAPIEvent("STATE_CHANGED", {
+        changeType = changeType,
+        detail = detail,
+        characterKey = GetCharKey(),
+    })
+end
+
+function ns.API.AdoptMacros(nameOrAll)
+    if type(nameOrAll) ~= "string" then
+        return APIError("INVALID_ARGUMENT", "Provide a pack macro name or 'all'.")
+    end
+    local requested = nameOrAll:match("^%s*(.-)%s*$")
+    if requested == "" then
+        return APIError("INVALID_ARGUMENT", "Provide a pack macro name or 'all'.")
+    end
+    if not ns.API.IsAvailable("GetNumMacros") or not ns.API.IsAvailable("GetMacroInfo") then
+        return APIError("UNSUPPORTED_API", "Macro lookup APIs are unavailable.")
+    end
+    EnsureDB()
+    local characterKey = GetCharKey()
+    local _, classToken = UnitClass("player")
+    local catalog = {}
+    local function addCandidate(entry, scope, storageKind)
+        if type(entry) ~= "table" or entry.preserveExisting or not IsNonEmptyString(entry.name) then
+            return
+        end
+        local candidateScope = scope or entry.scope or "character"
+        local owner, ownerError = ResolveMacroOwner(entry, classToken, characterKey, storageKind)
+        if not owner then
+            return ownerError
+        end
+        local ownerKey = MacroOwnershipKey(candidateScope, entry.name,
+            candidateScope == "character" and characterKey or nil)
+        local candidate = catalog[ownerKey]
+        if candidate and not SameMacroOwner(candidate.owner, owner) then
+            candidate.ambiguous = true
+        else
+            catalog[ownerKey] = {
+                name = entry.name,
+                scope = candidateScope,
+                owner = owner,
+            }
+        end
+    end
+
+    for _, source in ipairs(ns.GENERAL_MACROS or {}) do
+        local entry = {}
+        for key, value in pairs(source) do entry[key] = value end
+        entry.scope = entry.scope or "general"
+        entry.ownership = entry.ownership or "universal"
+        addCandidate(entry)
+    end
+    for _, entry in ipairs(ns.AUTOPILOT_MACROS or {}) do
+        addCandidate(entry)
+    end
+
+    local blueprint = ns.CLASS_BLUEPRINTS and ns.CLASS_BLUEPRINTS[classToken]
+    local function addBlueprintSlots(slots)
+        for _, slotDef in ipairs(slots or {}) do
+            local macro = slotDef.macro
+            if type(macro) == "table" then
+                local entry = {}
+                for key, value in pairs(macro) do entry[key] = value end
+                entry.scope = entry.scope or "character"
+                entry.ownership = entry.ownership
+                    or (entry.scope == "general" and "class" or "character")
+                entry.ownerClass = entry.ownerClass or classToken
+                addCandidate(entry)
+                if entry.scope == "character" then
+                    local overflowName = MakePrefixedName(classToken, entry.name)
+                    if overflowName ~= entry.name then
+                        addCandidate({
+                            name = overflowName,
+                            ownerClass = entry.ownerClass,
+                        }, "general", "overflow")
+                    end
+                end
+            end
+        end
+    end
+    if blueprint then
+        addBlueprintSlots(blueprint.slots)
+        for _, spec in pairs(blueprint.specs or {}) do
+            addBlueprintSlots(spec.slots)
+        end
+    end
+
+    local candidates = {}
+    local adoptAll = requested:lower() == "all"
+    local knownName = adoptAll
+    for ownerKey, candidate in pairs(catalog) do
+        if adoptAll or candidate.name == requested then
+            knownName = true
+            candidates[#candidates + 1] = { key = ownerKey, value = candidate }
+        end
+    end
+    if not knownName then
+        return APIError("NOT_PACK_MACRO",
+            "Only macro names used by this class's pack, universal layer, or Autopilot can be adopted.")
+    end
+    table.sort(candidates, function(left, right) return left.key < right.key end)
+
+    local adopted, alreadyTracked, skippedOwned, notFound = 0, 0, 0, 0
+    local adoptedNames = {}
+    for _, item in ipairs(candidates) do
+        local candidate = item.value
+        local index = FindMacroIndexInScope(candidate.name, candidate.scope)
+        if not index then
+            notFound = notFound + 1
+        elseif candidate.ambiguous then
+            skippedOwned = skippedOwned + 1
+        else
+            local currentOwner = ForeverAltsMacrosDB.macroOwnerships[item.key]
+            if currentOwner then
+                if SameMacroOwner(currentOwner, candidate.owner) then
+                    alreadyTracked = alreadyTracked + 1
+                else
+                    skippedOwned = skippedOwned + 1
+                end
+            else
+                ForeverAltsMacrosDB.macroOwnerships[item.key] = {
+                    kind = candidate.owner.kind,
+                    classToken = candidate.owner.classToken,
+                    characterKey = candidate.owner.characterKey,
+                }
+                adopted = adopted + 1
+                adoptedNames[#adoptedNames + 1] = candidate.name
+            end
+        end
+    end
+    if not adoptAll and adopted + alreadyTracked + skippedOwned == 0 then
+        return APIError("MACRO_NOT_FOUND",
+            "No matching macro exists in the pack's expected macro scope.")
+    end
+    if adopted > 0 then
+        EmitStateChanged("macros_adopted", { names = adoptedNames, count = adopted })
+    end
+    return {
+        success = true,
+        adopted = adopted,
+        alreadyTracked = alreadyTracked,
+        skippedOwned = skippedOwned,
+        notFound = notFound,
+        names = adoptedNames,
+    }
+end
+
+local function ValidateLayoutSlots(slots)
+    if type(slots) ~= "table" then
+        return false, "INVALID_LAYOUT", "slots must be an array"
+    end
+    local seenKeys = {}
+    for index, slotDef in ipairs(slots) do
+        if type(slotDef) ~= "table" or not IsNonEmptyString(slotDef.key) then
+            return false, "INVALID_LAYOUT", "slot " .. index .. " requires a key"
+        end
+        if seenKeys[slotDef.key] then
+            return false, "INVALID_LAYOUT", "duplicate layout key: " .. slotDef.key
+        end
+        seenKeys[slotDef.key] = true
+        if slotDef.slot ~= nil and not IsValidStaticSlot(slotDef.slot) then
+            return false, "INVALID_LAYOUT", "slot " .. slotDef.key .. " has an invalid fixed slot"
+        end
+        if slotDef.macro ~= nil then
+            local macro = slotDef.macro
+            if type(macro) ~= "table" or not IsNonEmptyString(macro.name)
+                or type(macro.body) ~= "string" or #macro.name > 16 or #macro.body > 255 then
+                return false, "INVALID_LAYOUT", "slot " .. slotDef.key .. " has an invalid macro"
+            end
+            if macro.scope ~= nil and macro.scope ~= "character" and macro.scope ~= "general" then
+                return false, "INVALID_LAYOUT", "slot " .. slotDef.key .. " has an invalid macro scope"
+            end
+            if macro.icon ~= nil and not IsValidMacroIcon(macro.icon) then
+                return false, "INVALID_LAYOUT", "slot " .. slotDef.key .. " has an invalid macro icon"
+            end
+        end
+        if slotDef.spells ~= nil then
+            if type(slotDef.spells) ~= "table" or #slotDef.spells == 0 then
+                return false, "INVALID_LAYOUT", "slot " .. slotDef.key .. " has no spell candidates"
+            end
+            for _, spellName in ipairs(slotDef.spells) do
+                if not IsNonEmptyString(spellName) then
+                    return false, "INVALID_LAYOUT", "slot " .. slotDef.key .. " has an invalid spell candidate"
+                end
+            end
+        end
+        if slotDef.macro == nil and slotDef.spells == nil then
+            return false, "INVALID_LAYOUT", "slot " .. slotDef.key .. " has no action"
+        end
+    end
+    return true
+end
+
+function ns.API.SetSpecOverride(charKey, specOrNil)
+    EnsureDB()
+    charKey = charKey or GetCharKey()
+    if not IsNonEmptyString(charKey) then
+        return false, "INVALID_CHARACTER", "A character key is required."
+    end
+    local classToken = ForeverAltsMacrosDB.characterClasses[charKey]
+    if not classToken then
+        return false, "UNKNOWN_CHARACTER", "No class identity is known for " .. tostring(charKey)
+    end
+    local normalized
+    if specOrNil ~= nil then
+        normalized = NormalizeSpecToken(specOrNil)
+        if not normalized or not ClassSupportsSpec(classToken, normalized) then
+            return false, "INVALID_SPEC", "The requested specialization is not valid for " .. classToken
+        end
+    end
+    if ForeverAltsMacrosDB.specOverrides[charKey] == normalized then
+        return true, nil, "Specialization override is unchanged."
+    end
+    ForeverAltsMacrosDB.specOverrides[charKey] = normalized
+    EmitAPIEvent("SPEC_CHANGED", {
+        characterKey = charKey,
+        classToken = classToken,
+        activeSpec = normalized,
+        source = normalized and "manual" or "automatic",
+        deferredByCombat = charKey == GetCharKey()
+            and type(InCombatLockdown) == "function" and InCombatLockdown() or false,
+    })
+    EmitStateChanged("spec_override_saved", { spec = normalized })
+    return true, nil, normalized and ("Specialization set to " .. normalized) or "Automatic spec detection restored."
+end
+
+function ns.API.SetKeyOverride(token, wowKeyOrNil)
+    EnsureDB()
+    if not IsNonEmptyString(token) then
+        return false, "INVALID_TOKEN", "A symbolic key token is required."
+    end
+    local normalized
+    if wowKeyOrNil ~= nil then
+        normalized = NormalizeWowKey(wowKeyOrNil)
+        if normalized == "" then
+            return false, "INVALID_KEY", "A non-empty WoW binding is required."
+        end
+    end
+    if ForeverAltsMacrosDB.keyOverrides[token] == normalized then
+        return true, nil, "Key override is unchanged."
+    end
+    ForeverAltsMacrosDB.keyOverrides[token] = normalized
+    EmitStateChanged("key_override_saved", { token = token, wowKey = normalized })
+    return true, nil, normalized and ("Key mapped to " .. normalized) or "Key mapping removed."
+end
+
+function ns.API.SetSlotOverride(token, slotOrNil)
+    EnsureDB()
+    if not IsNonEmptyString(token) then
+        return false, "INVALID_TOKEN", "A symbolic key token is required."
+    end
+    if slotOrNil ~= nil and not IsValidStaticSlot(slotOrNil) then
+        return false, "INVALID_SLOT", "Slot must be within 1-72 or 145-180."
+    end
+    if ForeverAltsMacrosDB.slotOverrides[token] == slotOrNil then
+        return true, nil, "Slot override is unchanged."
+    end
+    ForeverAltsMacrosDB.slotOverrides[token] = slotOrNil
+    EmitStateChanged("slot_override_saved", { token = token, slot = slotOrNil })
+    return true, nil, slotOrNil and ("Slot pinned to " .. slotOrNil) or "Slot override removed."
+end
+
+function ns.API.SetProtectedKey(charKey, token, isProtected)
+    EnsureDB()
+    charKey = charKey or GetCharKey()
+    if not IsNonEmptyString(charKey) then
+        return false, "INVALID_CHARACTER", "A character key is required."
+    end
+    if not IsNonEmptyString(token) then
+        return false, "INVALID_TOKEN", "A symbolic key token is required."
+    end
+    if type(isProtected) ~= "boolean" then
+        return false, "INVALID_ARGUMENT", "isProtected must be a boolean."
+    end
+    ForeverAltsMacrosDB.protectedKeys[charKey] = ForeverAltsMacrosDB.protectedKeys[charKey] or {}
+    local existing = ForeverAltsMacrosDB.protectedKeys[charKey][token] == true
+    if existing == isProtected then
+        return true, nil, "Protection state is unchanged."
+    end
+    ForeverAltsMacrosDB.protectedKeys[charKey][token] = isProtected and true or nil
+    EmitStateChanged(isProtected and "key_protected" or "key_unprotected",
+        { characterKey = charKey, token = token })
+    return true, nil, isProtected and "Key protected." or "Key protection removed."
+end
+
+function ns.API.SetAutoPush(enabled)
+    if type(enabled) ~= "boolean" then
+        return false, "INVALID_ARGUMENT", "enabled must be a boolean."
+    end
+    local success, err = SetAutoPushCVar(enabled and "1" or "0")
+    if not success then
+        return false, "UNSUPPORTED_API", err
+    end
+    EnsureDB()
+    ForeverAltsMacrosDB.disableAutoPush = not enabled
+    EmitStateChanged("auto_push_changed", { enabled = enabled })
+    return true, nil, "Auto-push setting saved."
+end
+
+function ns.API.SetAutoSwap(enabled)
+    if type(enabled) ~= "boolean" then
+        return false, "INVALID_ARGUMENT", "enabled must be a boolean."
+    end
+    EnsureDB()
+    if ForeverAltsMacrosDB.autoApplyOnSpecSwap == enabled then
+        return true, nil, "Auto-swap setting is unchanged."
+    end
+    ForeverAltsMacrosDB.autoApplyOnSpecSwap = enabled
+    EmitStateChanged("auto_swap_changed", { enabled = enabled })
+    return true, nil, "Auto-swap setting saved."
+end
+
+function ns.API.ResetOverrides(charKey)
+    EnsureDB()
+    charKey = charKey or GetCharKey()
+    if not IsNonEmptyString(charKey) then
+        return false, "INVALID_CHARACTER", "A character key is required."
+    end
+    ForeverAltsMacrosDB.keyOverrides = {}
+    ForeverAltsMacrosDB.slotOverrides = {}
+    ForeverAltsMacrosDB.specOverrides[charKey] = nil
+    EmitStateChanged("overrides_reset", { characterKey = charKey })
+    return true, nil, "Key, slot, and spec overrides cleared."
+end
+
+function ns.API.SaveLayoutOverride(profileId, layoutData)
+    if type(profileId) == "string" and profileId:sub(1, 8) == "builtin:" then
+        return false, "READONLY_PRESET", "Built-in layouts must be copied before editing."
+    end
+    if not IsValidProfileID(profileId) then
+        return false, "INVALID_PROFILE_ID", "Use a custom profile ID containing letters, digits, dot, dash, or underscore."
+    end
+    if type(layoutData) ~= "table" then
+        return false, "INVALID_LAYOUT", "A layout profile DTO is required."
+    end
+    local classToken = type(layoutData.classToken) == "string" and layoutData.classToken:upper() or nil
+    local blueprint = classToken and ns.CLASS_BLUEPRINTS and ns.CLASS_BLUEPRINTS[classToken]
+    if not blueprint then
+        return false, "UNKNOWN_CLASS", "The layout class token is unknown."
+    end
+    local specKey = layoutData.specKey and NormalizeSpecToken(layoutData.specKey) or nil
+    if specKey == "BASE" then
+        specKey = nil
+    end
+    if specKey and not ClassSupportsSpec(classToken, specKey) then
+        return false, "INVALID_SPEC", "The layout specialization is invalid for " .. classToken
+    end
+    local valid, code, detail = ValidateLayoutSlots(layoutData.slots)
+    if not valid then
+        return false, code, detail
+    end
+    local slots, copyError = CopyData(layoutData.slots, {})
+    if copyError then
+        return false, copyError, "Layout data must contain only plain serializable values."
+    end
+    EnsureDB()
+    local existing = ForeverAltsMacrosDB.profiles.layouts[profileId]
+    if existing and existing.readonly then
+        return false, "READONLY_PRESET", "Built-in layouts must be copied before editing."
+    end
+    local profile = {
+        id = profileId,
+        kind = "layout",
+        name = IsNonEmptyString(layoutData.name) and layoutData.name or profileId,
+        classToken = classToken,
+        specKey = specKey,
+        slots = slots,
+        readonly = false,
+        sourceId = layoutData.sourceId or (existing and existing.sourceId),
+    }
+    ForeverAltsMacrosDB.profiles.layouts[profileId] = profile
+    EmitStateChanged("layout_override_saved", { profileId = profileId, classToken = classToken, specKey = specKey })
+    return true, nil, "Layout profile saved."
+end
+
+function ns.API.SaveBarsProfile(profileId, profileData)
+    if type(profileId) == "string" and profileId:sub(1, 8) == "builtin:" then
+        return false, "READONLY_PRESET", "Built-in bars profiles must be copied before editing."
+    end
+    if not IsValidProfileID(profileId) then
+        return false, "INVALID_PROFILE_ID", "Use a custom profile ID containing letters, digits, dot, dash, or underscore."
+    end
+    if type(profileData) ~= "table" then
+        return false, "INVALID_PROFILE", "A bars profile DTO is required."
+    end
+    local rows, cols = profileData.gridRows, profileData.gridCols
+    if type(rows) ~= "number" or rows < 1 or rows > 36 or rows ~= math.floor(rows)
+        or type(cols) ~= "number" or cols < 1 or cols > 36 or cols ~= math.floor(cols) then
+        return false, "INVALID_GRID", "Grid dimensions must be integers between 1 and 36."
+    end
+    if type(profileData.cells) ~= "table" then
+        return false, "INVALID_GRID", "cells must be an array of token/slot assignments."
+    end
+    local cells, seenTokens, seenSlots, seenCells = {}, {}, {}, {}
+    for index, cell in ipairs(profileData.cells) do
+        if type(cell) ~= "table" or not IsNonEmptyString(cell.token)
+            or type(cell.row) ~= "number" or cell.row < 1 or cell.row > rows
+            or cell.row ~= math.floor(cell.row)
+            or type(cell.col) ~= "number" or cell.col < 1 or cell.col > cols
+            or cell.col ~= math.floor(cell.col)
+            or not IsValidStaticSlot(cell.slot) then
+            return false, "INVALID_GRID", "Cell " .. index .. " has invalid coordinates, token, or action slot."
+        end
+        local cellKey = cell.row .. ":" .. cell.col
+        if seenTokens[cell.token] or seenSlots[cell.slot] or seenCells[cellKey] then
+            return false, "DUPLICATE_GRID_ASSIGNMENT", "Tokens, action slots, and grid cells must be unique."
+        end
+        seenTokens[cell.token], seenSlots[cell.slot], seenCells[cellKey] = true, true, true
+        cells[#cells + 1] = {
+            token = cell.token,
+            row = cell.row,
+            col = cell.col,
+            slot = cell.slot,
+        }
+    end
+    EnsureDB()
+    local existing = ForeverAltsMacrosDB.profiles.bars[profileId]
+    if existing and existing.readonly then
+        return false, "READONLY_PRESET", "Built-in bars profiles must be copied before editing."
+    end
+    ForeverAltsMacrosDB.profiles.bars[profileId] = {
+        id = profileId,
+        kind = "bars",
+        name = IsNonEmptyString(profileData.name) and profileData.name or profileId,
+        gridRows = rows,
+        gridCols = cols,
+        cells = cells,
+        readonly = false,
+        sourceId = profileData.sourceId or (existing and existing.sourceId),
+    }
+    EmitStateChanged("bars_profile_saved", { profileId = profileId })
+    return true, nil, "Bars profile saved."
+end
+
+function ns.API.SavePreset(profileId, presetData)
+    if type(profileId) == "string" and profileId:sub(1, 8) == "builtin:" then
+        return false, "READONLY_PRESET", "Built-in presets must be copied before editing."
+    end
+    if not IsValidProfileID(profileId) or type(presetData) ~= "table" then
+        return false, "INVALID_PRESET", "A valid custom profile ID and preset DTO are required."
+    end
+    EnsureDB()
+    local classToken = type(presetData.classToken) == "string" and presetData.classToken:upper() or nil
+    if not classToken or not (ns.CLASS_BLUEPRINTS and ns.CLASS_BLUEPRINTS[classToken]) then
+        return false, "UNKNOWN_CLASS", "A valid classToken is required."
+    end
+    if presetData.layoutProfileId then
+        local layout, errCode = ResolveLayoutProfile(presetData.layoutProfileId, classToken)
+        if not layout then
+            return false, errCode, "The referenced layout profile is unavailable for this class."
+        end
+    end
+    if presetData.barProfileId and not ForeverAltsMacrosDB.profiles.bars[presetData.barProfileId] then
+        return false, "PROFILE_NOT_FOUND", "The referenced bars profile does not exist."
+    end
+    local existing = ForeverAltsMacrosDB.profiles.presets[profileId]
+    if existing and existing.readonly then
+        return false, "READONLY_PRESET", "Built-in presets must be copied before editing."
+    end
+    ForeverAltsMacrosDB.profiles.presets[profileId] = {
+        id = profileId,
+        kind = "preset",
+        name = IsNonEmptyString(presetData.name) and presetData.name or profileId,
+        classToken = classToken,
+        layoutProfileId = presetData.layoutProfileId,
+        barProfileId = presetData.barProfileId,
+        readonly = false,
+        sourceId = presetData.sourceId or (existing and existing.sourceId),
+    }
+    EmitStateChanged("preset_saved", { profileId = profileId })
+    return true, nil, "Preset saved."
+end
+
+function ns.API.CopyProfile(kind, srcId, dstId)
+    local storageKey = ProfileStorageKey(kind)
+    if not storageKey then
+        return false, "INVALID_PROFILE_KIND", "Use layouts, bars, or presets."
+    end
+    if not IsValidProfileID(dstId) then
+        return false, "INVALID_PROFILE_ID", "Destination ID is invalid or reserved."
+    end
+    if srcId == dstId then
+        return false, "INVALID_PROFILE_ID", "Source and destination IDs must differ."
+    end
+    EnsureDB()
+    if ForeverAltsMacrosDB.profiles[storageKey][dstId] then
+        return false, "PROFILE_EXISTS", "Choose a new destination profile ID."
+    end
+    local source = ForeverAltsMacrosDB.profiles[storageKey][srcId]
+    if not source and storageKey == "layouts" and type(srcId) == "string" then
+        local classToken = srcId:match("^builtin:layout:([A-Z]+):")
+        if classToken then
+            source = ResolveLayoutProfile(srcId, classToken)
+        end
+    end
+    if not source then
+        return false, "PROFILE_NOT_FOUND", "The source profile does not exist."
+    end
+    local copy, copyError = CopyData(source, {})
+    if copyError then
+        return false, copyError, "The source profile could not be copied."
+    end
+    copy.id = dstId
+    copy.name = dstId
+    copy.readonly = false
+    copy.sourceId = srcId
+    ForeverAltsMacrosDB.profiles[storageKey][dstId] = copy
+    EmitStateChanged("profile_copied", { kind = storageKey, sourceId = srcId, profileId = dstId })
+    return true, nil, CloneDTO(copy)
+end
+
+function ns.API.Plan(options)
+    options = type(options) == "table" and options or {}
+    if options.mode ~= nil and options.mode ~= "run" and options.mode ~= "create" then
+        return APIError("INVALID_MODE", "Plan mode must be run or create.")
+    end
+    local plan = RunWithAPIOutput(options.output, function()
+        RunLoader("plan", options)
+        return ns.LAST_PLAN
+    end)
+    return CloneDTO(plan)
+end
+
+function ns.API.Validate(plan)
+    if type(plan) ~= "table" or type(plan.id) ~= "number" then
+        return { valid = false, code = "INVALID_PLAN", detail = "A plan DTO is required." }
+    end
+    if not ns.LAST_PLAN or plan.id ~= ns.LAST_PLAN.id then
+        return { valid = false, code = "STALE_PLAN", detail = "Create a fresh plan before applying." }
+    end
+    if not ns.LAST_PLAN.validated then
+        local firstError = ns.LAST_PLAN.errors and ns.LAST_PLAN.errors[1]
+        return {
+            valid = false,
+            code = firstError and firstError.code or "PLAN_VALIDATION_FAILED",
+            errors = CloneDTO(ns.LAST_PLAN.errors) or {},
+        }
+    end
+    if (plan.mode == "run" or plan.mode == "create") and type(InCombatLockdown) ~= "function" then
+        return { valid = false, code = "UNSUPPORTED_API", detail = "InCombatLockdown is unavailable." }
+    end
+    if (plan.mode == "run" or plan.mode == "create") and InCombatLockdown() then
+        return { valid = false, code = "COMBAT_LOCKDOWN", detail = "Leave combat before applying the plan." }
+    end
+    return { valid = true, planId = plan.id, mode = plan.mode }
+end
+
+function ns.API.Apply(options)
+    options = type(options) == "table" and options or {}
+    if options.mode ~= nil and options.mode ~= "run" and options.mode ~= "create" then
+        local result = APIError("INVALID_MODE", "Apply mode must be run or create.")
+        ns.LAST_LOADER_RESULT = result
+        EmitAPIEvent("APPLY_COMPLETED", result)
+        return result
+    end
+    local mode = options.mode == "create" and "create" or "run"
+    local planOptions = CloneDTO(options) or {}
+    planOptions.mode = mode
+    planOptions.output = "quiet"
+    local plan = ns.API.Plan(planOptions)
+    local validation = ns.API.Validate(plan)
+    if not validation.valid then
+        local result
+        if options.output == "chat" then
+            result = RunWithAPIOutput("chat", function()
+                return RunLoader(mode, options)
+            end)
+        end
+        result = result or APIError(validation.code or "PLAN_VALIDATION_FAILED",
+            validation.detail or "The validated plan is not safe to apply.", { errors = validation.errors })
+        ns.LAST_LOADER_RESULT = result
+        EmitAPIEvent("APPLY_COMPLETED", result)
+        return result
+    end
+    local result = RunWithAPIOutput(options.output, function()
+        return RunLoader(mode, options)
+    end)
+    result = result or ns.LAST_LOADER_RESULT
+    EmitAPIEvent("APPLY_COMPLETED", result or APIError("APPLY_FAILED", "Loader returned no result."))
+    if result and result.success then
+        EmitStateChanged("layout_applied", { planId = result.planId })
+    end
+    return CloneDTO(result)
+end
+
+function ns.API.Scan(options)
+    options = type(options) == "table" and options or {}
+    local result = RunWithAPIOutput(options.output, function()
+        return RunLoader("scan", options)
+    end)
+    local response = {
+        success = result and result.success == true,
+        plan = CloneDTO(ns.LAST_PLAN),
+        result = CloneDTO(result),
+    }
+    return response
+end
+
+function ns.API.CleanUnlearned(options)
+    options = type(options) == "table" and options or {}
+    local result = RunWithAPIOutput(options.output, CleanUnlearnedPackMacros)
+    if options.output == "chat" and result and not result.success
+        and result.code ~= "COMBAT_LOCKDOWN" then
+        Err(tostring(result.code) .. ": " .. tostring(result.detail))
+    end
+    if result and result.success and result.removed > 0 then
+        EmitStateChanged("unlearned_actions_cleaned", { removed = result.removed })
+    end
+    return CloneDTO(result)
+end
+
+function ns.API.Rollback(options)
+    options = type(options) == "table" and options or {}
+    local result = RunWithAPIOutput(options.output, RunRollback)
+    EmitAPIEvent("ROLLBACK_COMPLETED", result)
+    if result and ((result.restoredMacros or 0) + (result.restoredActions or 0)
+        + (result.restoredOwnership or 0) > 0) then
+        EmitStateChanged("rollback_completed", { restoredMacros = result.restoredMacros or 0 })
+    end
+    return CloneDTO(result)
 end
 
 local function HandleSlashCommand(input)
     local charKey = EnsureDB()
     local trimmed = (input or ""):match("^%s*(.-)%s*$")
     if trimmed == "" or trimmed:lower() == "run" then
-        RunLoader("run")
+        ns.API.Apply({ output = "chat" })
         return
     end
 
@@ -4002,34 +5433,60 @@ local function HandleSlashCommand(input)
     cmd = (cmd or ""):lower()
 
     if cmd == "scan" or cmd == "dryrun" or cmd == "check" then
-        RunLoader("scan")
+        ns.API.Scan({ output = "chat" })
     elseif cmd == "matrix" or cmd == "roles" then
-        PrintRoleMatrix(rest)
+        ns.API.GetMatrixReport({ filterRole = rest, output = "chat" })
     elseif cmd == "clean" or cmd == "clear" then
-        CleanUnlearnedPackMacros()
+        ns.API.CleanUnlearned({ output = "chat" })
     elseif cmd == "create" or cmd == "macros" then
-        RunLoader("create")
+        ns.API.Apply({ mode = "create", output = "chat" })
     elseif cmd == "bars" or cmd == "inspect" then
-        InspectActionBars()
+        ns.API.GetActionBarState({ output = "chat" })
+    elseif cmd == "adopt" then
+        if rest == "" then
+            Err("Usage: /fam adopt <macro name|all>")
+            return
+        end
+        local result = ns.API.AdoptMacros(rest)
+        if not result.success then
+            Err(tostring(result.code) .. ": " .. tostring(result.detail))
+        elseif result.adopted > 0 then
+            Print(string.format("Adopted %d untracked pack macro(s): %s. Rerun /fam to apply updates.",
+                result.adopted, table.concat(result.names, ", ")))
+        elseif result.alreadyTracked > 0 then
+            Print(string.format("No new macros adopted; %d matching macro(s) are already tracked.",
+                result.alreadyTracked))
+        else
+            Print("No untracked pack-named macros were found to adopt.")
+        end
     elseif cmd == "protect" then
         local token = rest:match("^(%S+)$")
         if not token then
             Err("Usage: /fam protect <token>   (e.g. /fam protect F8)")
             return
         end
-        ForeverAltsMacrosDB.protectedKeys[charKey][token] = true
-        Print(string.format("Protected key [%s] on %s — /fam will never overwrite it.", token, charKey))
+        local ok, code, detail = ns.API.SetProtectedKey(charKey, token, true)
+        if ok then
+            Print(string.format("Protected key [%s] on %s — /fam will never overwrite it.", token, charKey))
+        else
+            Err(tostring(code) .. ": " .. tostring(detail))
+        end
     elseif cmd == "unprotect" then
         local token = rest:match("^(%S+)$")
         if not token then
             Err("Usage: /fam unprotect <token>")
             return
         end
-        ForeverAltsMacrosDB.protectedKeys[charKey][token] = nil
-        Print(string.format("Unprotected key [%s] on %s.", token, charKey))
+        local ok, code, detail = ns.API.SetProtectedKey(charKey, token, false)
+        if ok then
+            Print(string.format("Unprotected key [%s] on %s.", token, charKey))
+        else
+            Err(tostring(code) .. ": " .. tostring(detail))
+        end
     elseif cmd == "protected" then
         local list = {}
-        for k, v in pairs(ForeverAltsMacrosDB.protectedKeys[charKey]) do
+        local context = ns.API.GetCharacterContext()
+        for k, v in pairs(context.overrides.protectedKeys) do
             if v then list[#list + 1] = k end
         end
         table.sort(list)
@@ -4044,9 +5501,12 @@ local function HandleSlashCommand(input)
             Err("Usage: /fam map <token> <WOW_KEY>")
             return
         end
-        local norm = NormalizeWowKey(wowKey)
-        ForeverAltsMacrosDB.keyOverrides[token] = norm
-        Print(string.format("Saved key override: [%s] -> '%s'", token, norm))
+        local ok, code, detail = ns.API.SetKeyOverride(token, wowKey)
+        if ok then
+            Print(string.format("Saved key override: [%s] -> '%s'", token, NormalizeWowKey(wowKey)))
+        else
+            Err(tostring(code) .. ": " .. tostring(detail))
+        end
     elseif cmd == "slot" then
         local token, slotStr = rest:match("^(%S+)%s+(%d+)$")
         local slotNum = tonumber(slotStr)
@@ -4054,25 +5514,21 @@ local function HandleSlashCommand(input)
             Err("Usage: /fam slot <token> <1..72 or 145..180>")
             return
         end
-        if IsBonusOrUnusedSlot(slotNum) then
-            Err("Slots 73-144 (Bonus Bars & unused slots) are disabled. Pick a slot in 1..72 or 145..180.")
-            return
+        local ok, code, detail = ns.API.SetSlotOverride(token, slotNum)
+        if ok then
+            Print(string.format("Saved slot override: [%s] -> slot %d", token, slotNum))
+        else
+            Err(tostring(code) .. ": " .. tostring(detail))
         end
-        if not IsValidStaticSlot(slotNum) then
-            Err("Usage: /fam slot <token> <1..72 or 145..180>")
-            return
-        end
-        ForeverAltsMacrosDB.slotOverrides[token] = slotNum
-        Print(string.format("Saved slot override: [%s] -> slot %d", token, slotNum))
     elseif cmd == "spec" then
-        local _, classToken = UnitClass("player")
+        local context = ns.API.GetCharacterContext()
+        local classToken = context.classToken
         local blueprint = ns.CLASS_BLUEPRINTS and ns.CLASS_BLUEPRINTS[classToken]
         local trees = ns.CLASS_SPEC_TREES and ns.CLASS_SPEC_TREES[classToken]
         local arg = rest:match("^(%S+)$")
 
         if not arg then
-            local learnedSpells = BuildLearnedSpellSet()
-            local specKey, specSource, activeGroup = DetectActiveSpec(classToken, learnedSpells)
+            local specKey, specSource, activeGroup = context.activeSpec, context.specSource, context.dualSpecGroup
             local hasLayer = (specKey and blueprint and blueprint.specs and blueprint.specs[specKey] ~= nil) and "yes" or
                 "no (uses base)"
             local selectionMode = (specSource == "manual override") and "manual" or "automatic"
@@ -4095,8 +5551,12 @@ local function HandleSlashCommand(input)
         end
 
         if arg:lower() == "auto" or arg:lower() == "clear" or arg:lower() == "reset" then
-            ForeverAltsMacrosDB.specOverrides[charKey] = nil
-            Print("Spec detection set back to AUTO for " .. charKey .. ".")
+            local ok, code, detail = ns.API.SetSpecOverride(charKey, nil)
+            if ok then
+                Print("Spec detection set back to AUTO for " .. charKey .. ".")
+            else
+                Err(tostring(code) .. ": " .. tostring(detail))
+            end
             return
         end
 
@@ -4116,7 +5576,11 @@ local function HandleSlashCommand(input)
             return
         end
 
-        ForeverAltsMacrosDB.specOverrides[charKey] = normSpec
+        local ok, code, detail = ns.API.SetSpecOverride(charKey, normSpec)
+        if not ok then
+            Err(tostring(code) .. ": " .. tostring(detail))
+            return
+        end
         local hasLayer = (blueprint and blueprint.specs and blueprint.specs[normSpec] ~= nil)
         Print(string.format("Pinned spec override for %s -> %s%s.",
             charKey, normSpec,
@@ -4124,33 +5588,32 @@ local function HandleSlashCommand(input)
     elseif cmd == "autopush" then
         local arg = (rest:match("^(%S+)$") or ""):lower()
         if arg == "" or arg == "status" then
-            local cur, cvarError = GetAutoPushCVar()
+            local cur, cvarError = ns.API.GetCVar("autoPushSpellToActionBar")
+            local context = ns.API.GetCharacterContext()
             Print(string.format(
                 "autoPushSpellToActionBar is currently %s | Enforcement of 0 is %s.",
                 cur or "unknown",
-                ForeverAltsMacrosDB.disableAutoPush and "ON (/fam autopush on to release)" or
+                not context.settings.autoPushEnabled and "ON (/fam autopush on to release)" or
                 "OFF (/fam autopush off to enforce 0)"
             ))
             if cvarError then
                 Warn(cvarError)
             end
         elseif arg == "off" or arg == "0" or arg == "disable" or arg == "enforce" then
-            ForeverAltsMacrosDB.disableAutoPush = true
-            local ok, cvarError = SetAutoPushCVar("0")
+            local ok, code, cvarError = ns.API.SetAutoPush(false)
             Print(string.format(
                 "autoPushSpellToActionBar enforcement ENABLED%s. WoW will no longer auto-push spells onto empty slots on login or spec swaps.",
                 ok and " (set to 0)" or ""
             ))
-            if cvarError then
-                Warn(cvarError)
+            if not ok then
+                Warn(tostring(code) .. ": " .. tostring(cvarError))
             end
         elseif arg == "on" or arg == "1" or arg == "enable" then
-            ForeverAltsMacrosDB.disableAutoPush = false
-            local ok, cvarError = SetAutoPushCVar("1")
+            local ok, code, cvarError = ns.API.SetAutoPush(true)
             Print(ok and "autoPushSpellToActionBar enforcement DISABLED (restored to 1)." or
                 "autoPushSpellToActionBar enforcement DISABLED.")
-            if cvarError then
-                Warn(cvarError)
+            if not ok then
+                Warn(tostring(code) .. ": " .. tostring(cvarError))
             end
         else
             Err("Usage: /fam autopush [off|on]   ('off' enforces autoPushSpellToActionBar 0; 'on' restores default 1)")
@@ -4158,27 +5621,38 @@ local function HandleSlashCommand(input)
     elseif cmd == "autoswap" then
         local arg = (rest:match("^(%S+)$") or ""):lower()
         if arg == "" or arg == "status" then
+            local context = ns.API.GetCharacterContext()
             Print(string.format(
                 "Auto-rebuild on Dual Spec swap is %s (2s delay after spec change; /fam autoswap %s to toggle).",
-                ForeverAltsMacrosDB.autoApplyOnSpecSwap and "ON" or "OFF",
-                ForeverAltsMacrosDB.autoApplyOnSpecSwap and "off" or "on"
+                context.settings.autoSwapEnabled and "ON" or "OFF",
+                context.settings.autoSwapEnabled and "off" or "on"
             ))
         elseif arg == "on" or arg == "1" or arg == "enable" then
-            ForeverAltsMacrosDB.autoApplyOnSpecSwap = true
-            Print("Auto-rebuild on Dual Spec swap ENABLED (bars will rebuild 2s after switching specs).")
+            local ok, code, detail = ns.API.SetAutoSwap(true)
+            if ok then
+                Print("Auto-rebuild on Dual Spec swap ENABLED (bars will rebuild 2s after switching specs).")
+            else
+                Err(tostring(code) .. ": " .. tostring(detail))
+            end
         elseif arg == "off" or arg == "0" or arg == "disable" then
-            ForeverAltsMacrosDB.autoApplyOnSpecSwap = false
-            Print("Auto-rebuild on Dual Spec swap DISABLED.")
+            local ok, code, detail = ns.API.SetAutoSwap(false)
+            if ok then
+                Print("Auto-rebuild on Dual Spec swap DISABLED.")
+            else
+                Err(tostring(code) .. ": " .. tostring(detail))
+            end
         else
             Err("Usage: /fam autoswap [on|off]")
         end
     elseif cmd == "reset" then
-        ForeverAltsMacrosDB.keyOverrides = {}
-        ForeverAltsMacrosDB.slotOverrides = {}
-        ForeverAltsMacrosDB.specOverrides[charKey] = nil
-        Print("Cleared all saved key, slot, and spec overrides.")
+        local ok, code, detail = ns.API.ResetOverrides(charKey)
+        if ok then
+            Print("Cleared all saved key, slot, and spec overrides. Protected keys were retained.")
+        else
+            Err(tostring(code) .. ": " .. tostring(detail))
+        end
     elseif cmd == "rollback" then
-        RunRollback()
+        ns.API.Rollback({ output = "chat" })
     else
         PrintHelp()
     end
@@ -4218,16 +5692,27 @@ local function TriggerDelayedSpecSwapRebuild()
         if type(InCombatLockdown) == "function" and InCombatLockdown() then
             specSwapDeferredCombat = true
             Warn("Spec swap detected in combat — will auto-rebuild bars once combat ends.")
+            local context = ns.API.GetCharacterContext()
+            EmitAPIEvent("SPEC_CHANGED", {
+                characterKey = context.characterKey,
+                classToken = context.classToken,
+                activeSpec = context.activeSpec,
+                source = context.specSource,
+                deferredByCombat = true,
+            })
             return
         end
         Print("Spec swap settled — auto-rebuilding action bars for active spec...")
-        RunLoader("run")
+        ns.API.Apply({ output = "chat", source = "auto_spec_swap" })
     end)
 end
+
+ns.API.ready = true
 
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("ADDON_LOADED")
 eventFrame:RegisterEvent("PLAYER_LOGIN")
+eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
 eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 pcall(eventFrame.RegisterEvent, eventFrame, "ACTIVE_TALENT_GROUP_CHANGED")
 pcall(eventFrame.RegisterEvent, eventFrame, "PLAYER_SPECIALIZATION_CHANGED")
@@ -4247,23 +5732,44 @@ end)
 eventFrame:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" and arg1 == addonName then
         EnsureDB()
+        ns.API.savedVariablesLoaded = true
+        EmitAPIEvent("API_READY", { version = ns.API.version })
         EnforceAutoPushSetting(true)
         eventFrame:UnregisterEvent("ADDON_LOADED")
     elseif event == "PLAYER_LOGIN" then
         EnforceAutoPushSetting(true)
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        EmitAPIEvent("LOCKDOWN_CHANGED", { inCombat = true })
     elseif event == "PLAYER_REGEN_ENABLED" then
+        EmitAPIEvent("LOCKDOWN_CHANGED", { inCombat = false })
         if specSwapDeferredCombat then
             specSwapDeferredCombat = false
             TriggerDelayedSpecSwapRebuild()
         end
     elseif event == "ACTIVE_TALENT_GROUP_CHANGED" then
         EnforceAutoPushSetting(true)
+        local context = ns.API.GetCharacterContext()
+        EmitAPIEvent("SPEC_CHANGED", {
+            characterKey = context.characterKey,
+            classToken = context.classToken,
+            activeSpec = context.activeSpec,
+            source = context.specSource,
+            deferredByCombat = context.inCombat,
+        })
         TriggerDelayedSpecSwapRebuild()
     elseif event == "PLAYER_SPECIALIZATION_CHANGED" then
         if arg1 and arg1 ~= "player" then
             return
         end
         EnforceAutoPushSetting(true)
+        local context = ns.API.GetCharacterContext()
+        EmitAPIEvent("SPEC_CHANGED", {
+            characterKey = context.characterKey,
+            classToken = context.classToken,
+            activeSpec = context.activeSpec,
+            source = context.specSource,
+            deferredByCombat = context.inCombat,
+        })
         TriggerDelayedSpecSwapRebuild()
     end
 end)

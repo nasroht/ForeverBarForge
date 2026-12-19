@@ -158,6 +158,7 @@ function CreateFrame()
 end
 
 loadAddonFile("Core.lua", "ForeverAltsMacros", namespace)
+addonEventFrame.scripts.OnEvent(addonEventFrame, "ADDON_LOADED", "ForeverAltsMacros")
 
 local originalCCVar, originalGetCVar, originalSetCVar = C_CVar, GetCVar, SetCVar
 local modernWrites, legacyWrites = {}, {}
@@ -202,13 +203,17 @@ ForeverAltsMacrosDB = {
     autoApplyOnSpecSwap = false,
 }
 SlashCmdList.FOREVERALTSMACROS("autoswap off")
-check(ForeverAltsMacrosDB.schemaVersion == 2, "legacy SavedVariables receive the current schema version")
+check(ForeverAltsMacrosDB.schemaVersion == 3, "legacy SavedVariables receive the current schema version")
 check(ForeverAltsMacrosDB.keyOverrides == legacyKeyOverrides
     and ForeverAltsMacrosDB.slotOverrides == legacySlotOverrides
     and ForeverAltsMacrosDB.protectedKeys == legacyProtectedKeys
     and ForeverAltsMacrosDB.specOverrides == legacySpecOverrides
     and type(ForeverAltsMacrosDB.macroOwnerships) == "table"
     and type(ForeverAltsMacrosDB.rollbackSnapshots) == "table"
+    and type(ForeverAltsMacrosDB.profiles.layouts) == "table"
+    and type(ForeverAltsMacrosDB.profiles.bars) == "table"
+    and type(ForeverAltsMacrosDB.profiles.presets) == "table"
+    and type(ForeverAltsMacrosDB.characterClasses) == "table"
     and legacyProtectedKeys[migrationCharKey].LEGACY_PROTECTED
     and legacySpecOverrides[migrationCharKey] == "HOLY",
     "schema migration preserves existing key, slot, protected-key, and spec overrides")
@@ -217,6 +222,113 @@ ForeverAltsMacrosDB.slotOverrides = {}
 ForeverAltsMacrosDB.protectedKeys[migrationCharKey] = {}
 ForeverAltsMacrosDB.specOverrides[migrationCharKey] = nil
 ForeverAltsMacrosDB.disableAutoPush = false
+check(namespace.API.IsReady(), "stateful service API is registered before UI consumers initialize")
+check(namespace.API.IsSavedVariablesReady(), "SavedVariables readiness is exposed for GUI load-order guards")
+check(ForeverAltsMacrosAPI == namespace.API,
+    "service API is exported for loosely coupled companion addons")
+local context = namespace.API.GetCharacterContext()
+check(context.classToken == "PALADIN" and context.autopilotReserve == 7 and context.hasMana,
+    "character context exposes class, mana status, and Autopilot capacity")
+local mergedBlueprint = namespace.API.GetMergedBlueprint("PALADIN", "HOLY")
+local originalFirstKey = namespace.CLASS_BLUEPRINTS.PALADIN.slots[1].key
+mergedBlueprint.slots[1].key = "DTO_MUTATION"
+check(namespace.CLASS_BLUEPRINTS.PALADIN.slots[1].key == originalFirstKey,
+    "blueprint queries return detached DTOs")
+local rosterCapacity = namespace.API.GetRosterCapacity({ "PALADIN" }, 1, 1)
+check(rosterCapacity.totalDemand > rosterCapacity.totalCapacity and #rosterCapacity.overflowTray > 0,
+    "roster capacity query reports demand, grid capacity, and overflow")
+local matrixReport = namespace.API.GetMatrixReport()
+check(type(matrixReport.findings) == "table" and type(matrixReport.summary) == "table",
+    "matrix query returns structured audit data without chat parsing")
+local absentRollback = namespace.API.GetRollbackInfo(migrationCharKey)
+check(not absentRollback.available and absentRollback.fingerprint == nil,
+    "rollback query reports unavailable snapshots explicitly")
+local stateEvents = 0
+local stateSubscription = namespace.API.Subscribe("STATE_CHANGED", function(_, payload)
+    if payload.changeType == "key_override_saved" then
+        stateEvents = stateEvents + 1
+    end
+end)
+check(type(stateSubscription) == "number", "event bus returns a subscription ID")
+check(namespace.API.SetKeyOverride("API_KEY", "CTRL-1"), "key override command succeeds")
+check(stateEvents == 1, "state mutation emits STATE_CHANGED")
+check(namespace.API.SetKeyOverride("API_KEY", nil), "key override can be removed")
+check(namespace.API.Unsubscribe(stateSubscription), "event subscription can be removed")
+check(namespace.API.SetProtectedKey(migrationCharKey, "API_PROTECTED", true), "protected key command succeeds")
+local specEventPayload
+local specSubscription = namespace.API.Subscribe("SPEC_CHANGED", function(_, payload)
+    specEventPayload = payload
+end)
+check(namespace.API.SetSpecOverride(migrationCharKey, "HOLY"), "manual spec override command succeeds")
+check(namespace.API.GetCharacterContext().activeSpec == "HOLY" and specEventPayload
+    and specEventPayload.activeSpec == "HOLY" and specEventPayload.source == "manual",
+    "character context reports active manual specialization")
+namespace.API.Unsubscribe(specSubscription)
+check(namespace.API.ResetOverrides(migrationCharKey), "override reset command succeeds")
+check(namespace.API.GetCharacterContext().overrides.protectedKeys.API_PROTECTED,
+    "override reset preserves protected keys")
+local savedLayoutOk = namespace.API.SaveLayoutOverride("api_layout", {
+    classToken = "PALADIN",
+    specKey = "HOLY",
+    slots = { { key = "API_LAYOUT_KEY", macro = { name = "API Layout", body = "/say api" } } },
+})
+check(savedLayoutOk, "layout profile saves a validated detached layout")
+check(namespace.API.GetMergedBlueprint("PALADIN", "HOLY", { profileId = "api_layout" }).slots[1].key
+    == "API_LAYOUT_KEY", "merged blueprint can read a saved layout profile")
+local layoutProfiles = namespace.API.ListProfiles("layouts")
+local listedLayout
+for _, profile in ipairs(layoutProfiles) do
+    if profile.id == "api_layout" then listedLayout = profile end
+end
+listedLayout.slots[1].key = "LIST_DTO_MUTATION"
+check(namespace.API.GetMergedBlueprint("PALADIN", "HOLY", { profileId = "api_layout" }).slots[1].key
+    == "API_LAYOUT_KEY", "listed profile DTOs are detached from SavedVariables")
+local copiedLayoutOk, _, copiedLayout = namespace.API.CopyProfile(
+    "layouts", "builtin:layout:PALADIN:HOLY", "api_layout_copy")
+check(copiedLayoutOk and copiedLayout.sourceId == "builtin:layout:PALADIN:HOLY",
+    "built-in layout profiles copy on write")
+local savedBarsOk = namespace.API.SaveBarsProfile("api_bars", {
+    gridRows = 1,
+    gridCols = 1,
+    cells = { { token = "N2", row = 1, col = 1, slot = 61 } },
+})
+check(savedBarsOk, "bars profile saves validated grid assignments")
+local listedBars
+for _, profile in ipairs(namespace.API.ListProfiles("bars")) do
+    if profile.id == "api_bars" then listedBars = profile end
+end
+check(listedBars and listedBars.cells[1].slot == 61,
+    "bar profile listings expose detached grid-cell data")
+local apiBindings = namespace.API.GetBindingMap({
+    classToken = "PALADIN",
+    specKey = "BASE",
+    barProfileId = "api_bars",
+})
+local foundProfileBinding = false
+for _, binding in ipairs(apiBindings.bindings) do
+    if binding.token == "N2" then
+        foundProfileBinding = binding.slot == 61 and binding.source == "bars profile"
+            and binding.wowBinding == nil
+    end
+end
+check(foundProfileBinding, "binding map applies bars-profile slots and reports their source")
+check(namespace.API.SavePreset("api_preset", {
+    classToken = "PALADIN",
+    layoutProfileId = "api_layout",
+    barProfileId = "api_bars",
+}), "preset can reference a layout and bars profile")
+local copiedPresetOk = namespace.API.CopyProfile("presets", "api_preset", "api_preset_copy")
+check(copiedPresetOk and #namespace.API.ListProfiles("presets") == 2,
+    "preset profiles can be copied and listed")
+local lockdownEvents = {}
+local lockdownSubscription = namespace.API.Subscribe("LOCKDOWN_CHANGED", function(_, payload)
+    lockdownEvents[#lockdownEvents + 1] = payload.inCombat
+end)
+addonEventFrame.scripts.OnEvent(addonEventFrame, "PLAYER_REGEN_DISABLED")
+addonEventFrame.scripts.OnEvent(addonEventFrame, "PLAYER_REGEN_ENABLED")
+check(lockdownEvents[1] == true and lockdownEvents[2] == false,
+    "combat transitions emit structured lockdown notifications")
+namespace.API.Unsubscribe(lockdownSubscription)
 ForeverAltsMacrosDB.keyOverrides.N2 = "NUMPAD1"
 SlashCmdList.FOREVERALTSMACROS("autoswap on")
 messages = {}
@@ -718,7 +830,39 @@ check(matrixOutput:find("Plan validation blocked: 1 physical slot collision", 1,
 check(matrixOutput:find('M [N1] -> "Plan First" and M [N2] -> "Plan Second"', 1, true) ~= nil,
     "plan collision report identifies both conflicting entries")
 check(#macroStore == 0, "plan collision aborts macro creation before mutation")
+local invalidPlan = namespace.API.Plan({ mode = "create" })
+check(invalidPlan and not invalidPlan.validated
+    and namespace.API.Validate(invalidPlan).valid == false,
+    "invalid plans remain structured and cannot pass validation")
+local applyEventPayload
+local applySubscription = namespace.API.Subscribe("APPLY_COMPLETED", function(_, payload)
+    applyEventPayload = payload
+end)
+local invalidApply = namespace.API.Apply({ mode = "invalid" })
+check(invalidApply.code == "INVALID_MODE" and namespace.LAST_LOADER_RESULT.code == "INVALID_MODE",
+    "apply rejects unsupported modes without falling back to a mutation")
+local rejectedApply = namespace.API.Apply({ mode = "create" })
+check(rejectedApply.code == "PLAN_SLOT_COLLISION" and applyEventPayload
+    and applyEventPayload.code == "PLAN_SLOT_COLLISION",
+    "rejected apply returns structured errors and emits APPLY_COMPLETED")
+namespace.API.Unsubscribe(applySubscription)
 ForeverAltsMacrosDB.keyOverrides.N2 = nil
+local planEventPayload
+local planSubscription = namespace.API.Subscribe("PLAN_UPDATED", function(_, payload)
+    planEventPayload = payload
+end)
+local validPlan = namespace.API.Plan({ mode = "create" })
+check(planEventPayload and planEventPayload.validated,
+    "plan command emits a structured PLAN_UPDATED event")
+namespace.API.Unsubscribe(planSubscription)
+local planCombatLockdown = InCombatLockdown
+InCombatLockdown = function() return false end
+check(validPlan and validPlan.validated and namespace.API.Validate(validPlan).valid,
+    "validated create plan is exposed through the public command API")
+namespace.API.Plan({ mode = "create" })
+check(namespace.API.Validate(validPlan).code == "STALE_PLAN",
+    "validation rejects a plan after a newer plan replaces it")
+InCombatLockdown = planCombatLockdown
 
 local originalCreateMacroForAPITest = CreateMacro
 CreateMacro = nil
@@ -748,6 +892,52 @@ check(matrixOutput:find("ownership_conflict", 1, true) ~= nil and #macroStore ==
     and macroStore[1].body == "#showtooltip Warlock",
     "ownership conflict blocks account-wide macro edits before mutation")
 ForeverAltsMacrosDB.macroOwnerships[ownerTestKey] = nil
+
+local legacyPackEntry = {
+    key = "LEGACY_PACK",
+    name = "Legacy Pack",
+    scope = "general",
+    body = "#showtooltip Current",
+}
+local legacyPackMacro = { name = "Legacy Pack", icon = "INV_MISC_QUESTIONMARK", body = "#showtooltip Old" }
+matrixOutput = runCreateWith(legacyPackEntry, { legacyPackMacro })
+check(matrixOutput:find("ownership_conflict:Legacy Pack (untracked owner)", 1, true) ~= nil
+    and matrixOutput:find("/fam adopt <macro name>", 1, true) ~= nil
+    and macroStore[1].body == "#showtooltip Old",
+    "untracked ownership conflicts explain the adopt remediation without mutation")
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("adopt Legacy Pack")
+local adoptOutput = table.concat(messages, "\n")
+local alreadyAdoptedLegacy = namespace.API.AdoptMacros("Legacy Pack")
+check(adoptOutput:find("Adopted 1 untracked pack macro", 1, true) ~= nil
+    and ForeverAltsMacrosDB.macroOwnerships["general:Legacy Pack"].kind == "universal"
+    and macroStore[1].body == "#showtooltip Old"
+    and alreadyAdoptedLegacy.alreadyTracked == 1,
+    "adopt command claims ownership metadata without changing macro contents")
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("create")
+check(macroStore[1].body == "#showtooltip Current",
+    "adopted legacy macro can be safely updated by the next create")
+
+local legacyAllEntries = {
+    { key = "LEGACY_ONE", name = "Legacy One", scope = "general", body = "#showtooltip One" },
+    { key = "LEGACY_TWO", name = "Legacy Two", scope = "general", body = "#showtooltip Two" },
+}
+local legacyAllMacros = {
+    { name = "Legacy One", icon = "INV_MISC_QUESTIONMARK", body = "#showtooltip Old One" },
+    { name = "Legacy Two", icon = "INV_MISC_QUESTIONMARK", body = "#showtooltip Old Two" },
+    { name = "Unrelated User Macro", icon = "INV_MISC_QUESTIONMARK", body = "/say custom" },
+}
+runCreateWith(legacyAllEntries, legacyAllMacros)
+local adoptedAll = namespace.API.AdoptMacros("all")
+check(adoptedAll.success and adoptedAll.adopted == 2 and adoptedAll.skippedOwned == 0
+    and ForeverAltsMacrosDB.macroOwnerships["general:Legacy One"]
+    and ForeverAltsMacrosDB.macroOwnerships["general:Legacy Two"]
+    and not ForeverAltsMacrosDB.macroOwnerships["general:Unrelated User Macro"],
+    "adopt all claims untracked pack names while leaving unrelated macros untouched")
+ForeverAltsMacrosDB.macroOwnerships["general:Legacy Pack"] = nil
+ForeverAltsMacrosDB.macroOwnerships["general:Legacy One"] = nil
+ForeverAltsMacrosDB.macroOwnerships["general:Legacy Two"] = nil
 
 local originalGetActionInfoForAPITest = GetActionInfo
 GetActionInfo = nil
@@ -986,8 +1176,9 @@ PlaceAction = function(slot)
         return
     end
     if rollbackCursor then
+        local displaced = rollbackActions[slot]
         rollbackActions[slot] = rollbackCursor
-        rollbackCursor = nil
+        rollbackCursor = displaced
     end
 end
 DeleteMacro = function(index)
@@ -1002,6 +1193,16 @@ DeleteMacro = function(index)
         end
     end
 end
+
+matrixOutput = runCreateWith({
+    { key = "N1", name = "Fallback First", body = "#showtooltip First", scope = "general" },
+    { key = "N1", name = "Fallback Second", body = "#showtooltip Second", scope = "general" },
+}, nil, nil, "run")
+local _, fallbackWarningCount = matrixOutput:gsub("%[WARNING%]%[FALLBACK_SLOT%]", "")
+check(fallbackWarningCount == 1,
+    "fallback slot warning is emitted once per symbolic key")
+rollbackActions = {}
+rollbackCursor = nil
 
 failRollbackPlacement = true
 matrixOutput = runCreateWith({
