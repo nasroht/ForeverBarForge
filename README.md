@@ -36,6 +36,7 @@ Commands can be entered as `/fam <command>` or `/loadmacros <command>`.
 | `/fam create` | Create/update learned macros without changing action bars. |
 | `/fam matrix [filter]` | Show the cross-class role matrix and blueprint consistency checks. |
 | `/fam bars` | Inspect detected action-bar buttons, slots, and bindings. |
+| `/fam rollback` | Undo the latest managed macro/bar changes when the current state still matches the addon's snapshot. |
 | `/fam protect <token>` | Protect a key token on this character from being overwritten, e.g. `/fam protect F8`. |
 | `/fam unprotect <token>` | Remove protection from a token. |
 | `/fam protected` | List this character's protected tokens. |
@@ -56,6 +57,8 @@ Commands can be entered as `/fam <command>` or `/loadmacros <command>`.
 - **Preview first:** use `/fam scan` before the first apply or after changing bindings or overrides.
 - **Combat lockdown:** macro creation and action placement are blocked during combat.
 - **Preflight validation:** blocking key/slot collisions and missing required client APIs stop the loader before it changes macros or bars.
+- **Macro ownership:** universal, character, class, and overflow ownership is tracked; conflicting account-wide macros are not overwritten.
+- **Rollback:** the latest per-character snapshot restores only addon-managed changes that still match the recorded post-apply state. Unsupported or manually changed actions are left untouched.
 - **Run status:** completed runs report success or partial failure; an unbound configured entry or failed operation makes the aggregate result unsuccessful.
 - **Protected keys:** use `/fam protect <token>` for a slot that should remain under manual control.
 - **Static slots only:** the loader targets slots `1-72` and `145-180`; bonus/unused slots `73-144` are excluded.

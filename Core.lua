@@ -6,6 +6,80 @@ local ERR_PREFIX    = "|cffff4444[ForeverAltsMacros]|r "
 
 ns.API = type(ns.API) == "table" and ns.API or {}
 
+local function RequireClientAPI(name)
+    local api = _G[name]
+    if type(api) ~= "function" then
+        error("Required WoW API unavailable: " .. name, 3)
+    end
+    return api
+end
+
+function ns.API.IsAvailable(name)
+    return type(_G[name]) == "function"
+end
+
+function ns.API.GetMacroCount()
+    return RequireClientAPI("GetNumMacros")()
+end
+
+function ns.API.GetMacroInfo(index)
+    return RequireClientAPI("GetMacroInfo")(index)
+end
+
+function ns.API.FindMacroIndex(name, scope)
+    if type(name) ~= "string" or name == "" then
+        return nil
+    end
+    if scope == nil and ns.API.IsAvailable("GetMacroIndexByName") then
+        local index = GetMacroIndexByName(name)
+        if index and index > 0 then
+            return index
+        end
+    end
+
+    local numGlobal, numCharacter = ns.API.GetMacroCount()
+    local maxGlobal = MAX_ACCOUNT_MACROS or 120
+    if scope ~= nil and scope ~= "character" and scope ~= "char" and scope ~= "general" then
+        return nil, "invalid macro scope: " .. tostring(scope)
+    end
+    local function findInRange(firstIndex, lastIndex)
+        for index = firstIndex, lastIndex do
+            if ns.API.GetMacroInfo(index) == name then
+                return index
+            end
+        end
+    end
+    if scope == "character" or scope == "char" then
+        return findInRange(maxGlobal + 1, maxGlobal + numCharacter)
+    elseif scope == "general" then
+        return findInRange(1, numGlobal)
+    end
+    return findInRange(1, numGlobal) or findInRange(maxGlobal + 1, maxGlobal + numCharacter)
+end
+
+function ns.API.CreateMacro(name, icon, body, perCharacter)
+    return RequireClientAPI("CreateMacro")(name, icon, body, perCharacter)
+end
+
+function ns.API.EditMacro(index, name, icon, body)
+    return RequireClientAPI("EditMacro")(index, name, icon, body)
+end
+
+function ns.API.DeleteMacro(index)
+    return RequireClientAPI("DeleteMacro")(index)
+end
+
+function ns.API.GetActionInfo(slot)
+    return RequireClientAPI("GetActionInfo")(slot)
+end
+
+function ns.API.GetActionText(slot)
+    if not ns.API.IsAvailable("GetActionText") then
+        return nil
+    end
+    return GetActionText(slot)
+end
+
 local function Print(msg)
     DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. tostring(msg))
 end
@@ -24,7 +98,7 @@ local function GetCharKey()
     return name .. "-" .. realm
 end
 
-local CURRENT_DB_SCHEMA_VERSION = 1
+local CURRENT_DB_SCHEMA_VERSION = 2
 local DB_MIGRATIONS = {
     [0] = function(db)
         db.keyOverrides = type(db.keyOverrides) == "table" and db.keyOverrides or {}
@@ -37,6 +111,10 @@ local DB_MIGRATIONS = {
         if type(db.autoApplyOnSpecSwap) ~= "boolean" then
             db.autoApplyOnSpecSwap = false
         end
+    end,
+    [1] = function(db)
+        db.macroOwnerships = type(db.macroOwnerships) == "table" and db.macroOwnerships or {}
+        db.rollbackSnapshots = type(db.rollbackSnapshots) == "table" and db.rollbackSnapshots or {}
     end,
 }
 
@@ -76,6 +154,12 @@ local function EnsureDB()
     end
     if type(ForeverAltsMacrosDB.specOverrides) ~= "table" then
         ForeverAltsMacrosDB.specOverrides = {}
+    end
+    if type(ForeverAltsMacrosDB.macroOwnerships) ~= "table" then
+        ForeverAltsMacrosDB.macroOwnerships = {}
+    end
+    if type(ForeverAltsMacrosDB.rollbackSnapshots) ~= "table" then
+        ForeverAltsMacrosDB.rollbackSnapshots = {}
     end
     if type(ForeverAltsMacrosDB.disableAutoPush) ~= "boolean" then
         ForeverAltsMacrosDB.disableAutoPush = false
@@ -190,6 +274,49 @@ end
 local function IsProtectedKey(keyToken)
     local charKey = EnsureDB()
     return ForeverAltsMacrosDB.protectedKeys[charKey][keyToken] == true
+end
+
+local MACRO_OWNERSHIP_KINDS = {
+    universal = true,
+    character = true,
+    class = true,
+    overflow = true,
+}
+
+local function MacroOwnershipKey(scope, name, characterKey)
+    if scope == "character" then
+        return scope .. ":" .. tostring(characterKey or "") .. ":" .. name
+    end
+    return scope .. ":" .. name
+end
+
+local function ResolveMacroOwner(entry, classToken, characterKey, storageKind)
+    local kind = storageKind or entry.ownership
+        or (entry.scope == "general" and "universal" or "character")
+    if not MACRO_OWNERSHIP_KINDS[kind] then
+        return nil, "invalid ownership metadata"
+    end
+    local owner = { kind = kind }
+    if kind == "class" or kind == "overflow" then
+        owner.classToken = entry.ownerClass or classToken
+        if type(owner.classToken) ~= "string" or owner.classToken == "" then
+            return nil, "class ownership requires a class identity"
+        end
+    elseif kind == "character" then
+        owner.characterKey = entry.ownerCharacter or characterKey
+        owner.classToken = entry.ownerClass
+        if type(owner.characterKey) ~= "string" or owner.characterKey == "" then
+            return nil, "character ownership requires a character identity"
+        end
+    end
+    return owner
+end
+
+local function SameMacroOwner(left, right)
+    return type(left) == "table" and type(right) == "table"
+        and left.kind == right.kind
+        and left.classToken == right.classToken
+        and left.characterKey == right.characterKey
 end
 
 -- Uppercase only ASCII letters so UTF-8 keys like "§" or "½" stay intact.
@@ -562,18 +689,16 @@ local function IsManaClass(classToken)
     return classToken ~= "ROGUE" and classToken ~= "WARRIOR"
 end
 
--- In modern WoW / 16001 clients, GetActionInfo(slot) for a spell-casting macro returns
+-- In modern WoW / 16001 clients, ns.API.GetActionInfo(slot) for a spell-casting macro returns
 -- ("macro", resolvedSpellID, "spell") instead of a macro index. GetActionText(slot)
 -- reliably returns the macro's actual name across all client versions.
 local function GetSlotMacroName(slot, actionId)
-    if type(GetActionText) == "function" then
-        local text = GetActionText(slot)
-        if type(text) == "string" and text ~= "" then
-            return text
-        end
+    local text = ns.API.GetActionText(slot)
+    if type(text) == "string" and text ~= "" then
+        return text
     end
-    if actionId and type(GetMacroInfo) == "function" then
-        return (GetMacroInfo(actionId))
+    if actionId and ns.API.IsAvailable("GetMacroInfo") then
+        return (ns.API.GetMacroInfo(actionId))
     end
     return nil
 end
@@ -623,10 +748,10 @@ end
 
 -- Human-readable description of whatever currently sits in an action slot (for scan diffs).
 local function DescribeSlotAction(slot)
-    if not IsValidStaticSlot(slot) or type(GetActionInfo) ~= "function" then
+    if not IsValidStaticSlot(slot) or not ns.API.IsAvailable("GetActionInfo") then
         return nil, nil, nil
     end
-    local actionType, actionId = GetActionInfo(slot)
+    local actionType, actionId = ns.API.GetActionInfo(slot)
     if not actionType then
         return nil, nil, nil
     end
@@ -1006,7 +1131,7 @@ end
 
 local function IsMacroEntryUsable(entry, learnedSpells, scannedAny, compiledBody)
     if entry and entry.preserveExisting then
-        local idx = (type(GetMacroIndexByName) == "function") and GetMacroIndexByName(entry.name) or 0
+        local idx = ns.API.FindMacroIndex(entry.name) or 0
         if idx and idx > 0 then
             return true, "existing_custom_macro"
         end
@@ -1105,10 +1230,10 @@ end
 
 -- Strictly removes ONLY pack-owned macros (never touches user-written custom macros).
 local function RemoveUnlearnedMacroOnSlot(slot, entry, prefixedName)
-    if not IsValidStaticSlot(slot) or type(GetActionInfo) ~= "function" then
+    if not IsValidStaticSlot(slot) or not ns.API.IsAvailable("GetActionInfo") then
         return false, nil
     end
-    local actionType, actionId = GetActionInfo(slot)
+    local actionType, actionId = ns.API.GetActionInfo(slot)
     if actionType ~= "macro" then
         return false, nil
     end
@@ -1130,21 +1255,7 @@ local function MakePrefixedName(classToken, name)
 end
 
 local function FindGeneralMacroByName(name)
-    local maxGlobal = MAX_ACCOUNT_MACROS or 120
-    if type(GetMacroIndexByName) == "function" then
-        local idx = GetMacroIndexByName(name)
-        if idx and idx > 0 and idx <= maxGlobal then
-            return idx
-        end
-    end
-
-    local numGlobal = GetNumMacros()
-    for i = 1, numGlobal do
-        if GetMacroInfo(i) == name then
-            return i
-        end
-    end
-    return nil
+    return ns.API.FindMacroIndex(name, "general")
 end
 
 -- Auto-detect any class/spec macro name shared by 2+ classes (e.g. "Wand Shoot", "Pet Recall").
@@ -1196,12 +1307,12 @@ local function FindClassOrOverflowMacro(entry, prefixedName, charOnly)
     end
 
     local maxGlobal = MAX_ACCOUNT_MACROS or 120
-    local numGlobal, numChar = GetNumMacros()
+    local numGlobal, numChar = ns.API.GetMacroCount()
 
     -- Always check Character-Specific tab first so Character copies beat General copies.
     for _, candidateName in ipairs(candidates) do
         for i = maxGlobal + 1, maxGlobal + numChar do
-            if GetMacroInfo(i) == candidateName then
+            if ns.API.GetMacroInfo(i) == candidateName then
                 return i
             end
         end
@@ -1213,7 +1324,7 @@ local function FindClassOrOverflowMacro(entry, prefixedName, charOnly)
 
     for _, candidateName in ipairs(candidates) do
         for i = 1, numGlobal do
-            if GetMacroInfo(i) == candidateName then
+            if ns.API.GetMacroInfo(i) == candidateName then
                 return i
             end
         end
@@ -1231,10 +1342,10 @@ end
 
 local function CountAutopilotCharMacros()
     local maxGlobal = MAX_ACCOUNT_MACROS or 120
-    local _, numChar = GetNumMacros()
+    local _, numChar = ns.API.GetMacroCount()
     local count = 0
     for i = maxGlobal + 1, maxGlobal + numChar do
-        local name = GetMacroInfo(i)
+        local name = ns.API.GetMacroInfo(i)
         if IsProtectedAutopilotMacro(name) then
             count = count + 1
         end
@@ -1257,15 +1368,356 @@ local function IsValidMacroIcon(icon)
     return type(icon) == "number" and icon > 0 and icon < math.huge and icon == math.floor(icon)
 end
 
+local function FindMacroIndexInScope(name, scope)
+    return ns.API.FindMacroIndex(name, scope)
+end
+
+local function CanUpdateMacroOwnership(entry, classToken, characterKey, scope, index, body, allowLegacy)
+    if not index then
+        return true
+    end
+    local name, _, existingBody = ns.API.GetMacroInfo(index)
+    if existingBody == body then
+        return true
+    end
+    local ownerKey = MacroOwnershipKey(scope, name, scope == "character" and characterKey or nil)
+    local existingOwner = ForeverAltsMacrosDB.macroOwnerships[ownerKey]
+    local requestedOwner = ResolveMacroOwner(entry, classToken, characterKey)
+    if existingOwner and SameMacroOwner(existingOwner, requestedOwner) then
+        return true
+    end
+    if not existingOwner and allowLegacy then
+        return true
+    end
+    return false, string.format("ownership_conflict:%s (%s owner)", name, existingOwner and existingOwner.kind or "untracked")
+end
+
+local function RecordMacroOwnership(index, tab, entry, classToken, characterKey)
+    local name = ns.API.GetMacroInfo(index)
+    if type(name) ~= "string" then
+        return
+    end
+    local scope = (tab == "char" or tab == "character") and "character" or "general"
+    local prefixedName = MakePrefixedName(classToken, entry.name or "")
+    local storageKind = tab == "overflow" and name == prefixedName and "overflow" or nil
+    local owner = ResolveMacroOwner(entry, classToken, characterKey, storageKind)
+    if not owner then
+        return
+    end
+    local ownerKey = MacroOwnershipKey(scope, name, scope == "character" and characterKey or nil)
+    local previousOwner = ForeverAltsMacrosDB.macroOwnerships[ownerKey]
+    local _, _, currentBody = ns.API.GetMacroInfo(index)
+    if not previousOwner or SameMacroOwner(previousOwner, owner)
+        or (previousOwner and previousOwner.kind == "overflow" and owner.kind == "class"
+            and previousOwner.classToken == owner.classToken) then
+        ForeverAltsMacrosDB.macroOwnerships[ownerKey] = owner
+    elseif previousOwner and currentBody ~= nil then
+        return
+    end
+end
+
+local function ValidateMacroPlan(macroEntries, classToken, characterKey, learnedSpells, scannedAny, druidForms)
+    local prepared, errors, plannedNames = {}, {}, {}
+    for index, entry in ipairs(macroEntries) do
+        local item = { accepted = true, entry = entry }
+        prepared[index] = item
+        local scope = entry.scope or "character"
+        local owner, ownerError = ResolveMacroOwner(entry, classToken, characterKey)
+
+        if scope ~= "character" and scope ~= "general" then
+            errors[#errors + 1] = string.format("invalid_scope: entry [%s] has scope %s",
+                tostring(entry.key), tostring(scope))
+        end
+        if type(entry.name) ~= "string" or entry.name == "" then
+            errors[#errors + 1] = string.format("invalid_name: entry [%s] has no macro name",
+                tostring(entry.key))
+        elseif #entry.name > 16 then
+            errors[#errors + 1] = string.format("name_too_long: entry [%s] macro name exceeds 16 characters",
+                tostring(entry.key))
+        end
+        if ownerError then
+            errors[#errors + 1] = string.format("entry [%s] has invalid ownership metadata: %s",
+                tostring(entry.key), ownerError)
+        end
+        local compiledBody, wasAdapted = CompileMacroBodyForCharacter(
+            entry, classToken, learnedSpells, scannedAny, druidForms)
+        item.compiledBody = compiledBody
+        item.wasAdapted = wasAdapted
+        item.usable, item.usableReason = IsMacroEntryUsable(
+            entry, learnedSpells, scannedAny, compiledBody)
+        if not entry.preserveExisting then
+            if type(entry.body) ~= "string" then
+                errors[#errors + 1] = string.format("entry [%s] has no string macro body", tostring(entry.key))
+            elseif entry.icon ~= nil and not IsValidMacroIcon(entry.icon) then
+                errors[#errors + 1] = string.format("invalid_icon: entry [%s] has an invalid icon",
+                    tostring(entry.key))
+            else
+                if #compiledBody > 255 then
+                    errors[#errors + 1] = string.format("body_too_long: entry [%s] macro body exceeds 255 characters",
+                        tostring(entry.key))
+                end
+                if owner and type(entry.name) == "string" and entry.name ~= "" then
+                    item.owner = owner
+                    local identityKey = scope .. ":" .. entry.name
+                    local previous = plannedNames[identityKey]
+                    if previous and previous.entry.key ~= entry.key
+                        and previous.compiledBody ~= compiledBody then
+                        errors[#errors + 1] = string.format(
+                            "macro name %s has conflicting planned owners/bodies (%s and %s)",
+                            entry.name, tostring(previous.entry.key), tostring(entry.key))
+                    elseif not previous then
+                        plannedNames[identityKey] = item
+                    end
+
+                    local targetScope = scope
+                    local targetIndex = FindMacroIndexInScope(entry.name, targetScope)
+                    local allowLegacy = targetScope == "character" and owner.kind ~= "universal"
+                    if targetIndex then
+                        local canUpdate, ownershipConflict = CanUpdateMacroOwnership(
+                            entry, classToken, characterKey, targetScope, targetIndex, compiledBody, allowLegacy)
+                        if not canUpdate then
+                            errors[#errors + 1] = string.format("entry [%s] %s",
+                                tostring(entry.key), ownershipConflict)
+                        end
+                    end
+
+                    if owner.kind == "class" then
+                        local prefixedName = MakePrefixedName(classToken, entry.name)
+                        local overflowIndex = FindMacroIndexInScope(prefixedName, "general")
+                        if overflowIndex then
+                            local canUpdate, ownershipConflict = CanUpdateMacroOwnership(
+                                entry, classToken, characterKey, "general", overflowIndex, compiledBody, true)
+                            if not canUpdate then
+                                errors[#errors + 1] = string.format("entry [%s] %s",
+                                    tostring(entry.key), ownershipConflict)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return prepared, errors
+end
+
+local function ValidateLoaderEntryShapes(macroEntries, spellEntries)
+    local errors = {}
+    local function validateEntries(entries, layer)
+        if type(entries) ~= "table" then
+            errors[#errors + 1] = layer .. " entries must be a table"
+            return
+        end
+        for index, entry in ipairs(entries) do
+            if type(entry) ~= "table" then
+                errors[#errors + 1] = string.format("%s entry %d must be a table", layer, index)
+            elseif type(entry.key) ~= "string" or not entry.key:match("%S") then
+                errors[#errors + 1] = string.format("%s entry %d has no symbolic key", layer, index)
+            elseif entry.slot ~= nil and not IsValidStaticSlot(entry.slot) then
+                errors[#errors + 1] = string.format("%s entry [%s] has an invalid fixed slot",
+                    layer, entry.key)
+            elseif layer == "Autopilot" and (type(entry.name) ~= "string" or entry.name == "") then
+                errors[#errors + 1] = string.format("Autopilot entry [%s] has no macro name", entry.key)
+            elseif layer == "Spell" then
+                if type(entry.spells) ~= "table" or #entry.spells == 0 then
+                    errors[#errors + 1] = string.format("Spell entry [%s] has no spell candidates", entry.key)
+                else
+                    for _, spellName in ipairs(entry.spells) do
+                        if type(spellName) ~= "string" or not spellName:match("%S") then
+                            errors[#errors + 1] = string.format("Spell entry [%s] has an invalid spell candidate",
+                                entry.key)
+                            break
+                        end
+                    end
+                end
+            elseif layer == "Item" and (type(entry.name) ~= "string" or entry.name == "") then
+                errors[#errors + 1] = string.format("Item entry [%s] has no display name", entry.key)
+            elseif layer == "Item"
+                and (type(entry.itemID) ~= "number" or entry.itemID <= 0
+                    or entry.itemID ~= math.floor(entry.itemID)) then
+                errors[#errors + 1] = string.format("Item entry [%s] has an invalid item ID", entry.key)
+            end
+        end
+    end
+    validateEntries(macroEntries, "Macro")
+    validateEntries(ns.AUTOPILOT_MACROS or {}, "Autopilot")
+    validateEntries(spellEntries, "Spell")
+    validateEntries(ns.UNIVERSAL_ITEMS or {}, "Item")
+    return errors
+end
+
+local function CopyMacroOwnerMap()
+    local copy = {}
+    for key, owner in pairs(ForeverAltsMacrosDB.macroOwnerships) do
+        copy[key] = {
+            kind = owner.kind,
+            classToken = owner.classToken,
+            characterKey = owner.characterKey,
+        }
+    end
+    return copy
+end
+
+local function MacroStatesEqual(left, right)
+    if not left or not right then
+        return left == right
+    end
+    return left.scope == right.scope and left.name == right.name
+        and left.icon == right.icon and left.body == right.body
+end
+
+local function CaptureMacroPoolState()
+    local numGlobal, numChar = ns.API.GetMacroCount()
+    local maxGlobal = MAX_ACCOUNT_MACROS or 120
+    local state = {}
+    local function capture(index, scope)
+        local name, icon, body = ns.API.GetMacroInfo(index)
+        if name then
+            state[index] = {
+                scope = scope,
+                name = name,
+                icon = icon,
+                body = body,
+            }
+        end
+    end
+    for index = 1, numGlobal do
+        capture(index, "general")
+    end
+    for offset = 1, numChar do
+        capture(maxGlobal + offset, "character")
+    end
+    return state
+end
+
+local function CaptureActionState(slot)
+    local actionType, actionID = ns.API.GetActionInfo(slot)
+    if not actionType then
+        return { type = "empty" }
+    end
+    local state = { type = actionType, id = actionID }
+    if actionType == "macro" then
+        state.name = GetSlotMacroName(slot, actionID)
+        if actionID then
+            local macroName, _, macroBody = ns.API.GetMacroInfo(actionID)
+            if macroName == state.name then
+                state.macroBody = macroBody
+                state.macroIndex = actionID
+                state.macroScope = actionID > (MAX_ACCOUNT_MACROS or 120) and "character" or "general"
+            end
+        end
+    end
+    return state
+end
+
+local function ActionStatesEqual(left, right)
+    if not left or not right or left.type ~= right.type then
+        return false
+    end
+    if left.type == "empty" then
+        return true
+    end
+    if left.type == "macro" then
+        return left.name == right.name
+            and left.id == right.id
+            and left.macroBody == right.macroBody
+            and left.macroScope == right.macroScope
+    end
+    return left.id == right.id
+end
+
+local function BeginMutationSnapshot(mode, actionPlan)
+    if mode == "scan" then
+        return nil
+    end
+    local snapshot = {
+        macros = CaptureMacroPoolState(),
+        owners = CopyMacroOwnerMap(),
+        actions = {},
+    }
+    if mode == "run" and ns.API.IsAvailable("GetActionInfo") then
+        local plans = { actionPlan.macros, actionPlan.autopilot, actionPlan.spells, actionPlan.items }
+        for _, layerPlan in ipairs(plans) do
+            for _, planEntry in ipairs(layerPlan) do
+                if planEntry.slot and not snapshot.actions[planEntry.slot] then
+                    snapshot.actions[planEntry.slot] = CaptureActionState(planEntry.slot)
+                end
+            end
+        end
+    end
+    return snapshot
+end
+
+local function OwnerMapsEqual(left, right)
+    for key, owner in pairs(left) do
+        if not SameMacroOwner(owner, right[key]) then
+            return false
+        end
+    end
+    for key, owner in pairs(right) do
+        if not SameMacroOwner(owner, left[key]) then
+            return false
+        end
+    end
+    return true
+end
+
+local function CommitMutationSnapshot(characterKey, before)
+    local afterMacros = CaptureMacroPoolState()
+    local changes = { macros = {}, actions = {} }
+    local indices = {}
+    for index in pairs(before.macros) do indices[index] = true end
+    for index in pairs(afterMacros) do indices[index] = true end
+    for index in pairs(indices) do
+        local previous, current = before.macros[index], afterMacros[index]
+        if not MacroStatesEqual(previous, current) then
+            changes.macros[#changes.macros + 1] = {
+                index = index,
+                scope = (current or previous).scope,
+                before = previous or false,
+                after = current or false,
+            }
+        end
+    end
+    table.sort(changes.macros, function(left, right) return left.index < right.index end)
+    for slot, previous in pairs(before.actions) do
+        local current = CaptureActionState(slot)
+        if not ActionStatesEqual(previous, current) then
+            changes.actions[#changes.actions + 1] = {
+                slot = slot,
+                before = previous,
+                after = current,
+            }
+        end
+    end
+    table.sort(changes.actions, function(left, right) return left.slot < right.slot end)
+
+    local ownersAfter = CopyMacroOwnerMap()
+    if #changes.macros == 0 and #changes.actions == 0 and OwnerMapsEqual(before.owners, ownersAfter) then
+        return false
+    end
+    ForeverAltsMacrosDB.rollbackSnapshots[characterKey] = {
+        macros = changes.macros,
+        actions = changes.actions,
+        ownersBefore = before.owners,
+        ownersAfter = ownersAfter,
+    }
+    return true, #changes.macros, #changes.actions
+end
+
 local function UpsertMacro(entry, classToken, compiledBody)
     local scope = entry and (entry.scope or "character")
     if scope ~= "character" and scope ~= "general" then
         return nil, "invalid_scope", nil
     end
+    local charKey = EnsureDB()
+    local owner, ownershipError = ResolveMacroOwner(entry, classToken, charKey)
+    if not owner then
+        return nil, ownershipError, nil
+    end
 
     if entry and entry.preserveExisting then
         local maxGlobal = MAX_ACCOUNT_MACROS or 120
-        local idx = (type(GetMacroIndexByName) == "function") and GetMacroIndexByName(entry.name) or 0
+        local idx = ns.API.FindMacroIndex(entry.name) or 0
         if idx and idx > 0 then
             local tab = (idx > maxGlobal) and "char" or "general"
             return idx, "existing", tab
@@ -1295,20 +1747,25 @@ local function UpsertMacro(entry, classToken, compiledBody)
     if entry.scope == "general" then
         local existingIdx = FindGeneralMacroByName(entry.name)
         if existingIdx then
-            local existingName = GetMacroInfo(existingIdx)
+            local canUpdate, ownershipConflict = CanUpdateMacroOwnership(
+                entry, classToken, charKey, "general", existingIdx, body, false)
+            if not canUpdate then
+                return nil, ownershipConflict, nil
+            end
+            local existingName = ns.API.GetMacroInfo(existingIdx)
             if IsProtectedAutopilotMacro(existingName) then
                 return nil, "protected_autopilot", nil
             end
-            EditMacro(existingIdx, nil, icon, body)
+            ns.API.EditMacro(existingIdx, nil, icon, body)
             return existingIdx, "updated", "general"
         end
 
-        local numGlobal = GetNumMacros()
+        local numGlobal = ns.API.GetMacroCount()
         if numGlobal >= maxGlobal then
             return nil, "global_cap_reached", nil
         end
 
-        local newIdx = CreateMacro(entry.name, icon, body, false)
+        local newIdx = ns.API.CreateMacro(entry.name, icon, body, false)
         if not newIdx then
             return nil, "create_failed", nil
         end
@@ -1320,14 +1777,22 @@ local function UpsertMacro(entry, classToken, compiledBody)
     local overflowName = legacyPrefixedName
     local existingIdx = FindClassOrOverflowMacro(entry, legacyPrefixedName, preferChar)
     if existingIdx then
-        local existingName, _, existingBody = GetMacroInfo(existingIdx)
+        local existingName, _, existingBody = ns.API.GetMacroInfo(existingIdx)
+        local existingScope = existingIdx > maxGlobal and "character" or "general"
+        local isClassPrefixedEntry = existingName == legacyPrefixedName
+        local canUpdate, ownershipConflict = CanUpdateMacroOwnership(
+            entry, classToken, charKey, existingScope, existingIdx, body,
+            existingScope == "character" or not isClassPrefixedEntry)
+        if not canUpdate then
+            return nil, ownershipConflict, nil
+        end
         if IsProtectedAutopilotMacro(existingName) then
             return nil, "protected_autopilot", nil
         end
         if existingIdx <= maxGlobal and existingName ~= legacyPrefixedName and existingBody ~= body then
             existingIdx = FindGeneralMacroByName(legacyPrefixedName)
             if existingIdx then
-                existingName, _, existingBody = GetMacroInfo(existingIdx)
+                existingName, _, existingBody = ns.API.GetMacroInfo(existingIdx)
                 if existingBody ~= body then
                     return nil, "cross_class_macro_conflict", nil
                 end
@@ -1336,16 +1801,16 @@ local function UpsertMacro(entry, classToken, compiledBody)
         if existingIdx then
             local renameTo = (existingIdx > maxGlobal and existingName == legacyPrefixedName
                 and existingName ~= entry.name) and entry.name or nil
-            EditMacro(existingIdx, renameTo, icon, body)
+            ns.API.EditMacro(existingIdx, renameTo, icon, body)
             local tab = (existingIdx > maxGlobal) and "char" or "overflow"
             return existingIdx, "updated", tab
         end
     end
 
-    local numGlobal, numChar = GetNumMacros()
+    local numGlobal, numChar = ns.API.GetMacroCount()
     local classCharCap = GetEffectiveClassCharCap(classToken)
     if numChar < classCharCap then
-        local newIdx = CreateMacro(entry.name, icon, body, true)
+        local newIdx = ns.API.CreateMacro(entry.name, icon, body, true)
         if not newIdx then
             return nil, "create_failed", nil
         end
@@ -1356,20 +1821,20 @@ local function UpsertMacro(entry, classToken, compiledBody)
     if preferChar then
         local fallbackIdx = FindGeneralMacroByName(legacyPrefixedName)
         if fallbackIdx then
-            local existingName, _, existingBody = GetMacroInfo(fallbackIdx)
+            local existingName, _, existingBody = ns.API.GetMacroInfo(fallbackIdx)
             if IsProtectedAutopilotMacro(existingName) then
                 return nil, "protected_autopilot", nil
             end
             if existingBody ~= body then
                 return nil, "cross_class_macro_conflict", nil
             end
-            EditMacro(fallbackIdx, nil, icon, body)
+            ns.API.EditMacro(fallbackIdx, nil, icon, body)
             return fallbackIdx, "updated", "overflow"
         end
     end
 
     if numGlobal < maxGlobal then
-        local newIdx = CreateMacro(overflowName, icon, body, false)
+        local newIdx = ns.API.CreateMacro(overflowName, icon, body, false)
         if not newIdx then
             return nil, "create_failed", nil
         end
@@ -1381,10 +1846,10 @@ end
 
 -- Verified placement helpers (read back via GetActionInfo and retry once on silent failure).
 local function VerifyMacroOnSlot(slot, expectedIdx, expectedName)
-    if type(GetActionInfo) ~= "function" then
+    if not ns.API.IsAvailable("GetActionInfo") then
         return true
     end
-    local actionType, actionId = GetActionInfo(slot)
+    local actionType, actionId = ns.API.GetActionInfo(slot)
     if actionType ~= "macro" then
         return false
     end
@@ -1402,7 +1867,7 @@ local function PlaceMacroOnSlot(macroIndex, slot)
     if not macroIndex or not IsValidStaticSlot(slot) then
         return false
     end
-    local expectedName = GetMacroInfo(macroIndex)
+    local expectedName = ns.API.GetMacroInfo(macroIndex)
     if not expectedName then
         return false
     end
@@ -1421,7 +1886,7 @@ end
 -- Auto-detect whether this alt's Consumable Autopilot uses short (HP+) or long (HealthAuto) names.
 -- Checks Character-Specific macros first so another alt's General macro never skews detection.
 local function DetectAutopilotNamingStyle()
-    if not ns.AUTOPILOT_MACROS or type(GetMacroIndexByName) ~= "function" then
+    if not ns.AUTOPILOT_MACROS then
         return "short"
     end
 
@@ -1430,7 +1895,7 @@ local function DetectAutopilotNamingStyle()
     local anyShort, anyLong = 0, 0
 
     for _, ap in ipairs(ns.AUTOPILOT_MACROS) do
-        local shortIdx = GetMacroIndexByName(ap.name)
+        local shortIdx = ns.API.FindMacroIndex(ap.name)
         if shortIdx and shortIdx > 0 then
             anyShort = anyShort + 1
             if shortIdx > maxGlobal then
@@ -1439,7 +1904,7 @@ local function DetectAutopilotNamingStyle()
         end
         if type(ap.aliases) == "table" then
             for _, alias in ipairs(ap.aliases) do
-                local longIdx = GetMacroIndexByName(alias)
+                local longIdx = ns.API.FindMacroIndex(alias)
                 if longIdx and longIdx > 0 then
                     anyLong = anyLong + 1
                     if longIdx > maxGlobal then
@@ -1481,12 +1946,10 @@ local function FindOrCreateAutopilotMacro(ap, allowCreate, preferredStyle)
         end
     end
 
-    if type(GetMacroIndexByName) == "function" then
-        for _, name in ipairs(candidates) do
-            local idx = GetMacroIndexByName(name)
-            if idx and idx > 0 then
-                return idx, name, false
-            end
+    for _, name in ipairs(candidates) do
+        local idx = ns.API.FindMacroIndex(name)
+        if idx and idx > 0 then
+            return idx, name, false
         end
     end
 
@@ -1496,14 +1959,14 @@ local function FindOrCreateAutopilotMacro(ap, allowCreate, preferredStyle)
 
     local maxGlobal = MAX_ACCOUNT_MACROS or 120
     local maxChar = MAX_CHARACTER_MACROS or 18
-    local numGlobal, numChar = GetNumMacros()
+    local numGlobal, numChar = ns.API.GetMacroCount()
     if numChar < maxChar then
-        local newIdx = CreateMacro(stubName, "INV_MISC_QUESTIONMARK", "#showtooltip", true)
+        local newIdx = ns.API.CreateMacro(stubName, "INV_MISC_QUESTIONMARK", "#showtooltip", true)
         if newIdx and newIdx > 0 then
             return newIdx, stubName, true
         end
     elseif numGlobal < maxGlobal then
-        local newIdx = CreateMacro(stubName, "INV_MISC_QUESTIONMARK", "#showtooltip", false)
+        local newIdx = ns.API.CreateMacro(stubName, "INV_MISC_QUESTIONMARK", "#showtooltip", false)
         if newIdx and newIdx > 0 then
             return newIdx, stubName, true
         end
@@ -1553,10 +2016,10 @@ local function PickupLearnedSpell(rec)
 end
 
 local function VerifySpellOnSlot(slot, rec)
-    if type(GetActionInfo) ~= "function" then
+    if not ns.API.IsAvailable("GetActionInfo") then
         return true
     end
-    local actionType, actionId = GetActionInfo(slot)
+    local actionType, actionId = ns.API.GetActionInfo(slot)
     if actionType ~= "spell" then
         return false
     end
@@ -1597,10 +2060,10 @@ local function GetBagItemCount(itemID)
 end
 
 local function VerifyItemOnSlot(slot, itemID)
-    if type(GetActionInfo) ~= "function" then
+    if not ns.API.IsAvailable("GetActionInfo") then
         return true
     end
-    local actionType, actionId = GetActionInfo(slot)
+    local actionType, actionId = ns.API.GetActionInfo(slot)
     return actionType == "item" and actionId == itemID
 end
 
@@ -1630,6 +2093,10 @@ local function PlaceItemOnSlot(itemID, slot)
     end
     return false
 end
+
+ns.API.PlaceMacro = PlaceMacroOnSlot
+ns.API.PlaceSpell = PlaceSpellOnSlot
+ns.API.PlaceItem = PlaceItemOnSlot
 
 -- Friendly aliases for /fam spec <SPEC> manual overrides.
 local SPEC_ALIASES = {
@@ -1849,7 +2316,12 @@ local function BuildPackForCurrentCharacter(learnedSpells)
 
     if ns.GENERAL_MACROS then
         for _, entry in ipairs(ns.GENERAL_MACROS) do
-            macroEntries[#macroEntries + 1] = entry
+            local rec = {}
+            for key, value in pairs(entry) do
+                rec[key] = value
+            end
+            rec.ownership = rec.ownership or "universal"
+            macroEntries[#macroEntries + 1] = rec
         end
     end
 
@@ -1860,12 +2332,16 @@ local function BuildPackForCurrentCharacter(learnedSpells)
     for _, slotDef in ipairs(activeSlots) do
         if slotDef.macro then
             local isShared = sharedMacroNames[slotDef.macro.name] == true
+            local macroScope = slotDef.macro.scope or "character"
             local rec = {
                 key            = slotDef.key,
                 slot           = slotDef.slot,
                 role           = slotDef.role,
                 name           = slotDef.macro.name,
-                scope          = slotDef.macro.scope or "character",
+                scope          = macroScope,
+                ownership      = slotDef.macro.ownership
+                    or (macroScope == "general" and "class" or "character"),
+                ownerClass     = slotDef.macro.ownerClass or classToken,
                 icon           = slotDef.macro.icon,
                 body           = slotDef.macro.body,
                 requiresSpell  = slotDef.macro.requiresSpell,
@@ -1958,7 +2434,8 @@ local function CollectMissingLoaderAPIs(mode, macroEntries, spellEntries, learne
         return false
     end
     local function hasAnyActionSlot()
-        for _, layerPlan in pairs(actionPlan) do
+        local plans = { actionPlan.macros, actionPlan.autopilot, actionPlan.spells, actionPlan.items }
+        for _, layerPlan in ipairs(plans) do
             if hasLayerSlot(layerPlan) then
                 return true
             end
@@ -1966,9 +2443,11 @@ local function CollectMissingLoaderAPIs(mode, macroEntries, spellEntries, learne
         return false
     end
 
-    if mode ~= "scan" and (#macroEntries > 0 or #(ns.AUTOPILOT_MACROS or {}) > 0) then
+    if mode ~= "scan" then
         requireFunction("GetNumMacros")
         requireFunction("GetMacroInfo")
+    end
+    if mode ~= "scan" and (#macroEntries > 0 or #(ns.AUTOPILOT_MACROS or {}) > 0) then
         requireFunction("CreateMacro")
         requireFunction("EditMacro")
     end
@@ -2033,6 +2512,15 @@ local function RunLoader(mode)
         Err("No blueprint found for class: " .. tostring(classToken))
         return
     end
+    local entryShapeErrors = ValidateLoaderEntryShapes(macroEntries, spellEntries)
+    if #entryShapeErrors > 0 then
+        for _, validationError in ipairs(entryShapeErrors) do
+            Err("[PLAN_ENTRY_INVALID] " .. validationError)
+        end
+        Print(string.format("Plan validation blocked: %d malformed entry/entries; no macros or action bars were changed.",
+            #entryShapeErrors))
+        return
+    end
 
     local charName = UnitName("player") or "Unknown"
     local specLabel = specInfo.key or "BASE"
@@ -2093,6 +2581,11 @@ local function RunLoader(mode)
                 role = entry.role,
                 label = entry.name or (type(entry.spells) == "table" and table.concat(entry.spells, " / "))
                     or (entry.itemID and tostring(entry.itemID)),
+                ownership = entry.ownership or (layer == "A" and "universal" or nil),
+                ownerClass = entry.ownerClass,
+                ownerCharacter = entry.ownerCharacter,
+                ownership = entry.ownership,
+                ownerClass = entry.ownerClass,
                 slot = slot,
                 command = command,
                 matched = matched,
@@ -2190,6 +2683,29 @@ local function RunLoader(mode)
         return
     end
 
+    local characterKey = EnsureDB()
+    local preparedMacroEntries, macroPlanErrors = ValidateMacroPlan(
+        macroEntries, classToken, characterKey, learnedSpells, scannedAny, druidForms)
+    if #macroPlanErrors > 0 then
+        local report = mode == "scan" and Warn or Err
+        for _, validationError in ipairs(macroPlanErrors) do
+            report("[PLAN_MACRO_INVALID] " .. validationError)
+        end
+        if mode ~= "scan" then
+            Print(string.format(
+                "Plan validation blocked: %d macro validation/ownership conflict(s); no macros or action bars were changed.",
+                #macroPlanErrors))
+            return
+        end
+    end
+
+    actionPlan.validated = true
+    if not actionPlan.validated then
+        Err("Plan validation failed; no macros or action bars were changed.")
+        return
+    end
+    local mutationSnapshot = BeginMutationSnapshot(mode, actionPlan)
+
     if mode == "run" then
         local plans = { actionPlan.macros, actionPlan.autopilot, actionPlan.spells, actionPlan.items }
         for _, layerPlan in ipairs(plans) do
@@ -2244,9 +2760,9 @@ local function RunLoader(mode)
                         entry.key, roleTag, entry.name))
                 end
             else
-                local compiledBody, wasAdapted = CompileMacroBodyForCharacter(entry, classToken, learnedSpells,
-                    scannedAny, druidForms)
-                local usable, usableReason = IsMacroEntryUsable(entry, learnedSpells, scannedAny, compiledBody)
+                local prepared = preparedMacroEntries[entryIndex]
+                local compiledBody, wasAdapted = prepared.compiledBody, prepared.wasAdapted
+                local usable, usableReason = prepared.usable, prepared.usableReason
                 local prefixedName = MakePrefixedName(classToken, entry.name)
                 local resolvedWowKey = (cmdOrLast == "FIXED_SLOT") and "" or
                     ((cmdOrLast == "SLOT_OVERRIDE") and GetCandidateKeys(entry.key)[1] or matchedOrCandidates)
@@ -2255,8 +2771,8 @@ local function RunLoader(mode)
                     if not usable then
                         unlearnedSkipped = unlearnedSkipped + 1
                         local wouldRemove = ""
-                        if slot and type(GetActionInfo) == "function" then
-                            local actionType, actionId = GetActionInfo(slot)
+                        if slot and ns.API.IsAvailable("GetActionInfo") then
+                            local actionType, actionId = ns.API.GetActionInfo(slot)
                             if actionType == "macro" then
                                 local macroName = GetSlotMacroName(slot, actionId)
                                 if (not IsProtectedAutopilotMacro(macroName)) and MatchesPackEntryMacro(macroName, entry, prefixedName) then
@@ -2322,6 +2838,9 @@ local function RunLoader(mode)
                             Err(string.format("  Failed \"%s\" [%s]: %s", entry.name, entry.key, tostring(status)))
                         end
                     else
+                        if not entry.preserveExisting and status ~= "existing" then
+                            RecordMacroOwnership(macroIdx, tab, entry, classToken, characterKey)
+                        end
                         if status ~= "existing" then
                             if tab == "char" then
                                 if status == "created" then
@@ -2348,7 +2867,7 @@ local function RunLoader(mode)
                             Print(string.format("  [%s] \"%s\" (%s, idx %d)%s", status:upper(), entry.name, tabLabel,
                                 macroIdx, wasAdapted and " [leveling-adapted]" or ""))
                         elseif slot then
-                            if PlaceMacroOnSlot(macroIdx, slot) then
+                            if ns.API.PlaceMacro(macroIdx, slot) then
                                 placed = placed + 1
                                 claimedKeys[entry.key] = "M"
                                 claimedSlots[slot] = "M"
@@ -2432,26 +2951,33 @@ local function RunLoader(mode)
                             apSkippedDetails[#apSkippedDetails + 1] = matchedApName .. " (macro tabs full)"
                             Warn(string.format("  Could not create Autopilot stub \"%s\" (macro tabs full).",
                                 matchedApName))
-                        elseif slot then
+                        else
                             if createdStub then
                                 apStubbed = apStubbed + 1
+                                local macroTab = apIdx > (MAX_ACCOUNT_MACROS or 120) and "char" or "general"
+                                RecordMacroOwnership(apIdx, macroTab, {
+                                    name = matchedApName,
+                                    ownership = "universal",
+                                }, classToken, characterKey)
                             end
-                            if PlaceMacroOnSlot(apIdx, slot) then
-                                apPlaced = apPlaced + 1
-                                claimedKeys[ap.key] = "A"
-                                claimedSlots[slot] = "A"
+                            if slot then
+                                if ns.API.PlaceMacro(apIdx, slot) then
+                                    apPlaced = apPlaced + 1
+                                    claimedKeys[ap.key] = "A"
+                                    claimedSlots[slot] = "A"
+                                else
+                                    errors = errors + 1
+                                    Err(string.format("  Verification failed placing Autopilot \"%s\" onto slot %d",
+                                        matchedApName, slot))
+                                end
                             else
-                                errors = errors + 1
-                                Err(string.format("  Verification failed placing Autopilot \"%s\" onto slot %d",
-                                    matchedApName, slot))
+                                apUnbound = apUnbound + 1
+                                unboundTokens[#unboundTokens + 1] = ap.key
+                                Warn(string.format(
+                                    "  [A][UNBOUND] Autopilot \"%s\" ready, but key [%s] is unbound (tried: %s)",
+                                    matchedApName, ap.key, FormatCandidates(matchedOrCandidates)
+                                ))
                             end
-                        else
-                            apUnbound = apUnbound + 1
-                            unboundTokens[#unboundTokens + 1] = ap.key
-                            Warn(string.format(
-                                "  [A][UNBOUND] Autopilot \"%s\" ready, but key [%s] is unbound (tried: %s)",
-                                matchedApName, ap.key, FormatCandidates(matchedOrCandidates)
-                            ))
                         end
                     end
                 end
@@ -2517,7 +3043,7 @@ local function RunLoader(mode)
                             ))
                         end
                     elseif slot then
-                        if PlaceSpellOnSlot(rec, slot) then
+                        if ns.API.PlaceSpell(rec, slot) then
                             spellsPlaced = spellsPlaced + 1
                             claimedKeys[sp.key] = "S"
                             claimedSlots[slot] = "S"
@@ -2580,7 +3106,7 @@ local function RunLoader(mode)
                         ))
                     end
                 elseif slot then
-                    if PlaceItemOnSlot(item.itemID, slot) then
+                    if ns.API.PlaceItem(item.itemID, slot) then
                         itemsPlaced = itemsPlaced + 1
                         placedItemNames[#placedItemNames + 1] = item.name
                         claimedKeys[item.key] = "I"
@@ -2601,7 +3127,15 @@ local function RunLoader(mode)
         end
     end
 
-    local numGlobal, numChar = GetNumMacros()
+    if mutationSnapshot then
+        local saved, changedMacros, changedSlots = CommitMutationSnapshot(characterKey, mutationSnapshot)
+        if saved then
+            Print(string.format("Rollback snapshot saved: %d macro change(s), %d action slot change(s).",
+                changedMacros, changedSlots))
+        end
+    end
+
+    local numGlobal, numChar = ns.API.GetMacroCount()
     local maxGlobal = MAX_ACCOUNT_MACROS or 120
     local maxChar = MAX_CHARACTER_MACROS or 18
 
@@ -3097,8 +3631,8 @@ local function CleanUnlearnedPackMacros()
 
     local removed = 0
     for slot = 1, 180 do
-        if IsValidStaticSlot(slot) and type(GetActionInfo) == "function" then
-            local actionType, actionId = GetActionInfo(slot)
+        if IsValidStaticSlot(slot) and ns.API.IsAvailable("GetActionInfo") then
+            local actionType, actionId = ns.API.GetActionInfo(slot)
             if actionType == "macro" then
                 local macroName = GetSlotMacroName(slot, actionId)
                 if not IsProtectedAutopilotMacro(macroName)
@@ -3134,8 +3668,326 @@ local function PrintHelp()
     Print("  /fam spec [auto|<SPEC>]  Show detected spec or override active spec (e.g. /fam spec HOLY)")
     Print("  /fam autopush [on|off]   Optionally enforce autoPushSpellToActionBar 0 on login & spec swaps")
     Print("  /fam autoswap [on|off]   Optionally auto-rebuild bars 2s after a Dual Spec swap")
+    Print("  /fam rollback            Undo the most recent managed macro/bar changes when state still matches")
     Print("  /fam slot <tok> <slot>   Pin blueprint token directly to a static slot (1..72 or 145..180)")
     Print("  /fam reset               Clear all saved key/slot/spec overrides (keeps protected keys & autopush)")
+end
+
+local function FindMacroMatchingState(scope, expected, preferredIndex)
+    if type(expected) ~= "table" then
+        return nil
+    end
+    local function matches(index)
+        local name, icon, body = ns.API.GetMacroInfo(index)
+        return name == expected.name and icon == expected.icon and body == expected.body
+    end
+    local maxGlobal = MAX_ACCOUNT_MACROS or 120
+    local numGlobal, numChar = ns.API.GetMacroCount()
+    local firstIndex, lastIndex
+    if scope == "general" then
+        firstIndex, lastIndex = 1, numGlobal
+    else
+        firstIndex, lastIndex = maxGlobal + 1, maxGlobal + numChar
+    end
+    if preferredIndex and preferredIndex >= firstIndex and preferredIndex <= lastIndex
+        and matches(preferredIndex) then
+        return preferredIndex
+    end
+    local matchIndex
+    for index = firstIndex, lastIndex do
+        if matches(index) then
+            if matchIndex then
+                return nil
+            end
+            matchIndex = index
+        end
+    end
+    return matchIndex
+end
+
+local function IsMacroReferencedOnActionBar(name)
+    if not ns.API.IsAvailable("GetActionInfo") then
+        return false
+    end
+    local function inspect(firstSlot, lastSlot)
+        for slot = firstSlot, lastSlot do
+            local actionType, actionID = ns.API.GetActionInfo(slot)
+            if actionType == "macro" and GetSlotMacroName(slot, actionID) == name then
+                return true
+            end
+        end
+        return false
+    end
+    return inspect(1, 180)
+end
+
+local function RestoreMacroChanges(changes)
+    local restored, skipped = 0, 0
+    for index = #changes, 1, -1 do
+        local change = changes[index]
+        if change.before ~= false and change.after ~= false then
+            local currentIndex = FindMacroMatchingState(change.scope, change.after, change.index)
+            if currentIndex then
+                local previous = change.before
+                ns.API.EditMacro(currentIndex, previous.name, previous.icon, previous.body)
+                local name, icon, body = ns.API.GetMacroInfo(currentIndex)
+                if name == previous.name and icon == previous.icon and body == previous.body then
+                    restored = restored + 1
+                else
+                    skipped = skipped + 1
+                end
+            else
+                skipped = skipped + 1
+            end
+        end
+    end
+    for index = #changes, 1, -1 do
+        local change = changes[index]
+        if change.before == false and change.after ~= false then
+            local currentIndex
+            if not IsMacroReferencedOnActionBar(change.after.name) then
+                currentIndex = FindMacroMatchingState(change.scope, change.after, change.index)
+            end
+            if currentIndex then
+                local previousGlobal, previousCharacter = ns.API.GetMacroCount()
+                ns.API.DeleteMacro(currentIndex)
+                local currentGlobal, currentCharacter = ns.API.GetMacroCount()
+                local wasDeleted = change.scope == "general"
+                    and currentGlobal == previousGlobal - 1 and currentCharacter == previousCharacter
+                    or change.scope == "character"
+                        and currentCharacter == previousCharacter - 1 and currentGlobal == previousGlobal
+                if wasDeleted then
+                    restored = restored + 1
+                else
+                    skipped = skipped + 1
+                end
+            else
+                skipped = skipped + 1
+            end
+        end
+    end
+    return restored, skipped
+end
+
+local function FindMacroIndexForAction(action, macroChanges)
+    if action.macroIndex and ns.API.GetMacroInfo(action.macroIndex) == action.name then
+        return action.macroIndex
+    end
+    for _, change in ipairs(macroChanges or {}) do
+        if change.before ~= false and change.before.name == action.name and change.scope == action.macroScope
+            and ns.API.GetMacroInfo(change.index) then
+            return change.index
+        end
+    end
+    local idx = action.macroScope and FindMacroIndexInScope(action.name, action.macroScope)
+    if idx then
+        return idx
+    end
+    local generalIndex = FindMacroIndexInScope(action.name, "general")
+    local characterIndex = FindMacroIndexInScope(action.name, "character")
+    if generalIndex and characterIndex then
+        return nil
+    end
+    return generalIndex or characterIndex
+end
+
+local function PickupPreviousAction(action, macroChanges)
+    if action.type == "macro" then
+        local macroIndex = FindMacroIndexForAction(action, macroChanges)
+        if not macroIndex or type(PickupMacro) ~= "function" then
+            return false
+        end
+        PickupMacro(macroIndex)
+        return true
+    elseif action.type == "spell" then
+        if type(C_Spell) == "table" and type(C_Spell.PickupSpell) == "function" then
+            C_Spell.PickupSpell(action.id)
+            return true
+        elseif type(PickupSpell) == "function" then
+            PickupSpell(action.id)
+            return true
+        end
+    elseif action.type == "item" then
+        if type(C_Item) == "table" and type(C_Item.PickupItem) == "function" then
+            C_Item.PickupItem(action.id)
+            return true
+        elseif type(PickupItem) == "function" then
+            PickupItem(action.id)
+            return true
+        end
+    end
+    return false
+end
+
+local function RestoreActionChanges(changes, ready, macroChanges)
+    local restored, skipped, failed = 0, 0, 0
+    for index = #changes, 1, -1 do
+        local change = changes[index]
+        if ready[change.slot] then
+            if change.before.type == "empty" then
+                ClearCursor()
+                PickupAction(change.slot)
+                ClearCursor()
+                if ActionStatesEqual(change.before, CaptureActionState(change.slot)) then
+                    restored = restored + 1
+                else
+                    skipped = skipped + 1
+                    failed = failed + 1
+                end
+            elseif PickupPreviousAction(change.before, macroChanges)
+                and type(GetCursorInfo) == "function" and GetCursorInfo() then
+                PlaceAction(change.slot)
+                if not GetCursorInfo() and ActionStatesEqual(change.before, CaptureActionState(change.slot)) then
+                    ClearCursor()
+                    restored = restored + 1
+                else
+                    skipped = skipped + 1
+                    failed = failed + 1
+                end
+            else
+                ClearCursor()
+                skipped = skipped + 1
+                failed = failed + 1
+            end
+        else
+            skipped = skipped + 1
+        end
+    end
+    return restored, skipped, failed
+end
+
+local function RestoreMacroOwnerMap(snapshot, allowRestore)
+    local restored, skipped = 0, 0
+    local keys = {}
+    for key in pairs(snapshot.ownersBefore) do keys[key] = true end
+    for key in pairs(snapshot.ownersAfter) do keys[key] = true end
+    for key in pairs(keys) do
+        local previous = snapshot.ownersBefore[key]
+        local expected = snapshot.ownersAfter[key]
+        if not ((previous == nil and expected == nil) or SameMacroOwner(previous, expected)) then
+            local current = ForeverAltsMacrosDB.macroOwnerships[key]
+            local isUnchanged = (expected == nil and current == nil) or SameMacroOwner(expected, current)
+            if allowRestore and isUnchanged then
+                if previous then
+                    ForeverAltsMacrosDB.macroOwnerships[key] = {
+                        kind = previous.kind,
+                        classToken = previous.classToken,
+                        characterKey = previous.characterKey,
+                    }
+                else
+                    ForeverAltsMacrosDB.macroOwnerships[key] = nil
+                end
+                restored = restored + 1
+            else
+                skipped = skipped + 1
+            end
+        end
+    end
+    return restored, skipped
+end
+
+local function RunRollback()
+    local charKey = EnsureDB()
+    local snapshot = ForeverAltsMacrosDB.rollbackSnapshots[charKey]
+    if type(snapshot) ~= "table" then
+        Print("No rollback snapshot is available for " .. charKey .. ".")
+        return
+    end
+    if type(InCombatLockdown) ~= "function" or InCombatLockdown() then
+        Err("Rollback requires the player to be out of combat.")
+        return
+    end
+    local macroChanges = type(snapshot.macros) == "table" and snapshot.macros or {}
+    local actionChanges = type(snapshot.actions) == "table" and snapshot.actions or {}
+    local missing = {}
+    local blockedReason
+    local function requireFunction(name)
+        if type(_G[name]) ~= "function" then
+            missing[#missing + 1] = name
+        end
+    end
+    if #macroChanges > 0 then
+        requireFunction("GetNumMacros")
+        requireFunction("GetMacroInfo")
+        requireFunction("EditMacro")
+        for _, change in ipairs(macroChanges) do
+            if change.before == false then
+                requireFunction("DeleteMacro")
+                requireFunction("GetActionInfo")
+                break
+            end
+        end
+    end
+    local readyActions = {}
+    if #actionChanges > 0 then
+        requireFunction("GetActionInfo")
+        requireFunction("GetMacroInfo")
+        requireFunction("ClearCursor")
+        requireFunction("GetCursorInfo")
+        requireFunction("PickupAction")
+        requireFunction("PlaceAction")
+        for _, change in ipairs(actionChanges) do
+            local current = ns.API.IsAvailable("GetActionInfo") and CaptureActionState(change.slot) or nil
+            if current and ActionStatesEqual(current, change.after) then
+                local previousType = change.before.type
+                if previousType == "empty" or previousType == "macro"
+                    or previousType == "spell" or previousType == "item" then
+                    if previousType == "macro" then
+                        requireFunction("PickupMacro")
+                        if ns.API.IsAvailable("GetMacroInfo")
+                            and not FindMacroIndexForAction(change.before, macroChanges) then
+                            blockedReason = "the previous macro for slot " .. change.slot .. " is no longer available"
+                        elseif not ns.API.IsAvailable("GetMacroInfo") then
+                            blockedReason = "macro lookup is unavailable"
+                        end
+                    elseif previousType == "spell"
+                        and type(PickupSpell) ~= "function"
+                        and not (type(C_Spell) == "table" and type(C_Spell.PickupSpell) == "function") then
+                        missing[#missing + 1] = "spell pickup API"
+                    elseif previousType == "item"
+                        and type(PickupItem) ~= "function"
+                        and not (type(C_Item) == "table" and type(C_Item.PickupItem) == "function") then
+                        missing[#missing + 1] = "item pickup API"
+                    end
+                    readyActions[change.slot] = true
+                else
+                    blockedReason = "slot " .. change.slot .. " had an unsupported previous action type"
+                end
+            end
+        end
+    end
+    if #missing > 0 then
+        Err("Rollback unavailable; missing required API: " .. table.concat(missing, ", ") .. ".")
+        return
+    end
+    if blockedReason then
+        Err("Rollback aborted without changes: " .. blockedReason .. ".")
+        return
+    end
+
+    local actionRestored, actionSkipped, actionFailed =
+        RestoreActionChanges(actionChanges, readyActions, macroChanges)
+    if actionFailed > 0 then
+        Warn(string.format(
+            "Rollback paused: restored %d action slot(s), but %d could not be restored; macro changes were left untouched.",
+            actionRestored, actionFailed))
+        return
+    end
+    local macroRestored, macroSkipped = RestoreMacroChanges(macroChanges)
+    local ownerRestored, ownerSkipped = RestoreMacroOwnerMap({
+        ownersBefore = snapshot.ownersBefore or {},
+        ownersAfter = snapshot.ownersAfter or {},
+    }, macroSkipped == 0)
+    ForeverAltsMacrosDB.rollbackSnapshots[charKey] = nil
+    local skipped = macroSkipped + actionSkipped + ownerSkipped
+    if skipped == 0 then
+        Print(string.format("Rollback complete: restored %d macro(s), %d action slot(s), and %d ownership record(s).",
+            macroRestored, actionRestored, ownerRestored))
+    else
+        Warn(string.format(
+            "Rollback partially complete: restored %d macro(s), %d action slot(s), %d ownership record(s); skipped %d changed or unsupported item(s).",
+            macroRestored, actionRestored, ownerRestored, skipped))
+    end
 end
 
 local function HandleSlashCommand(input)
@@ -3325,6 +4177,8 @@ local function HandleSlashCommand(input)
         ForeverAltsMacrosDB.slotOverrides = {}
         ForeverAltsMacrosDB.specOverrides[charKey] = nil
         Print("Cleared all saved key, slot, and spec overrides.")
+    elseif cmd == "rollback" then
+        RunRollback()
     else
         PrintHelp()
     end

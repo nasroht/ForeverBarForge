@@ -202,11 +202,13 @@ ForeverAltsMacrosDB = {
     autoApplyOnSpecSwap = false,
 }
 SlashCmdList.FOREVERALTSMACROS("autoswap off")
-check(ForeverAltsMacrosDB.schemaVersion == 1, "legacy SavedVariables receive the current schema version")
+check(ForeverAltsMacrosDB.schemaVersion == 2, "legacy SavedVariables receive the current schema version")
 check(ForeverAltsMacrosDB.keyOverrides == legacyKeyOverrides
     and ForeverAltsMacrosDB.slotOverrides == legacySlotOverrides
     and ForeverAltsMacrosDB.protectedKeys == legacyProtectedKeys
     and ForeverAltsMacrosDB.specOverrides == legacySpecOverrides
+    and type(ForeverAltsMacrosDB.macroOwnerships) == "table"
+    and type(ForeverAltsMacrosDB.rollbackSnapshots) == "table"
     and legacyProtectedKeys[migrationCharKey].LEGACY_PROTECTED
     and legacySpecOverrides[migrationCharKey] == "HOLY",
     "schema migration preserves existing key, slot, protected-key, and spec overrides")
@@ -271,11 +273,13 @@ local originalClearCursorForSpellTest = ClearCursor
 local originalPickupSpellBookItemForSpellTest = PickupSpellBookItem
 local originalPlaceActionForSpellTest = PlaceAction
 local originalCombatForSpellTest = InCombatLockdown
+local originalMacroInfoForSpellTest = GetMacroInfo
 local testActionStore, testPlaceCalls = {}, 0
 local testCursor
 local function runSpellPlacementTest(learnedSpellID, placedSpellID)
     testActionStore, testPlaceCalls, testCursor = {}, 0, nil
     InCombatLockdown = function() return false end
+    GetMacroInfo = function() return nil end
     namespace.CLASS_BLUEPRINTS = {
         PALADIN = {
             slots = { { key = "TEST_SPELL", slot = 61, spells = { "Known Test Spell" } } },
@@ -336,6 +340,7 @@ GetSpellBookItemInfo = originalBookItemInfoForSpellTest
 GetSpellBookItemName = originalBookItemNameForSpellTest
 GetSpellInfo = originalSpellInfoForSpellTest
 GetActionInfo = originalGetActionInfoForSpellTest
+GetMacroInfo = originalMacroInfoForSpellTest
 GetCursorInfo = originalGetCursorInfoForSpellTest
 ClearCursor = originalClearCursorForSpellTest
 PickupSpellBookItem = originalPickupSpellBookItemForSpellTest
@@ -682,6 +687,16 @@ function EditMacro(index, name, icon, body)
     macro.body = body
 end
 
+local originalFindMacroIndex = GetMacroIndexByName
+macroStore = { { name = "FacadeMacro", icon = "icon", body = "/say test" } }
+GetMacroIndexByName = nil
+check(namespace.API.GetMacroCount() == 1
+    and namespace.API.GetMacroInfo(1) == "FacadeMacro"
+    and namespace.API.FindMacroIndex("FacadeMacro") == 1,
+    "macro API facade reads macro state and falls back when indexed lookup is unavailable")
+GetMacroIndexByName = originalFindMacroIndex
+macroStore = {}
+
 local function runCreateWith(entry, existingMacros, classToken, mode)
     classToken = classToken or "PALADIN"
     macroStore = existingMacros or {}
@@ -717,6 +732,22 @@ check(matrixOutput:find("Required WoW API unavailable: CreateMacro", 1, true) ~=
     and #macroStore == 0,
     "missing macro API aborts before macro creation")
 CreateMacro = originalCreateMacroForAPITest
+
+local ownerTestKey = "general:OwnedMacro"
+ForeverAltsMacrosDB.macroOwnerships[ownerTestKey] = { kind = "class", classToken = "WARLOCK" }
+matrixOutput = runCreateWith({
+    key = "OWNER_TEST",
+    name = "OwnedMacro",
+    body = "#showtooltip Replacement",
+    scope = "general",
+    ownership = "universal",
+}, {
+    { name = "OwnedMacro", icon = "INV_MISC_QUESTIONMARK", body = "#showtooltip Warlock" },
+})
+check(matrixOutput:find("ownership_conflict", 1, true) ~= nil and #macroStore == 1
+    and macroStore[1].body == "#showtooltip Warlock",
+    "ownership conflict blocks account-wide macro edits before mutation")
+ForeverAltsMacrosDB.macroOwnerships[ownerTestKey] = nil
 
 local originalGetActionInfoForAPITest = GetActionInfo
 GetActionInfo = nil
@@ -792,6 +823,9 @@ matrixOutput = runCreateWith({
 local paladinClassMacroBody = macroStore[1] and macroStore[1].body
 check(#macroStore == 1 and macroStore[1].name == "PAL_SharedMacro",
     "first class gets a class-owned overflow macro")
+check(ForeverAltsMacrosDB.macroOwnerships["general:PAL_SharedMacro"].kind == "overflow"
+    and ForeverAltsMacrosDB.macroOwnerships["general:PAL_SharedMacro"].classToken == "PALADIN",
+    "overflow metadata records its class owner")
 runCreateWith({
     key = "F1",
     name = "SharedMacro",
@@ -854,6 +888,198 @@ matrixOutput = runCreateWith({
 })
 check(#macroStore == 1 and macroStore[1].body == "#showtooltip Custom",
     "preserveExisting macros are left unchanged")
+check(ForeverAltsMacrosDB.macroOwnerships["general:CustomMacro"] == nil,
+    "preserveExisting user macros are not claimed by addon ownership metadata")
+
+runCreateWith({
+    key = "OWNER_UNIVERSAL",
+    name = "UniversalOwned",
+    body = "#showtooltip Universal",
+    scope = "general",
+})
+check(ForeverAltsMacrosDB.macroOwnerships["general:UniversalOwned"].kind == "universal",
+    "general macros carry universal ownership metadata")
+
+runCreateWith({
+    key = "OWNER_CLASS",
+    name = "ClassOwned",
+    body = "#showtooltip Class",
+    scope = "general",
+    ownership = "class",
+    ownerClass = "PALADIN",
+})
+check(ForeverAltsMacrosDB.macroOwnerships["general:ClassOwned"].kind == "class"
+    and ForeverAltsMacrosDB.macroOwnerships["general:ClassOwned"].classToken == "PALADIN",
+    "class-wide macros carry explicit class ownership metadata")
+
+local originalCharacterMacroLimit = MAX_CHARACTER_MACROS
+MAX_CHARACTER_MACROS = 8
+runCreateWith({
+    key = "OWNER_CHARACTER",
+    name = "CharacterOwned",
+    body = "#showtooltip Character",
+    scope = "character",
+    ownership = "character",
+    ownerCharacter = "TestCharacter-TestRealm",
+})
+check(ForeverAltsMacrosDB.macroOwnerships[
+    "character:TestCharacter-TestRealm:CharacterOwned"].kind == "character",
+    "character macros carry per-character ownership metadata")
+MAX_CHARACTER_MACROS = originalCharacterMacroLimit
+
+matrixOutput = runCreateWith({
+    { key = "VALID_FIRST", name = "ValidFirst", body = "#showtooltip First", scope = "general" },
+    { key = "INVALID_SECOND", name = "InvalidSecond", body = "#showtooltip Second", scope = "invalid" },
+})
+check(matrixOutput:find("Plan validation blocked", 1, true) ~= nil and #macroStore == 0,
+    "invalid entry in validated plan prevents earlier macros from being created")
+local originalItemsForPlanValidation = namespace.UNIVERSAL_ITEMS
+namespace.UNIVERSAL_ITEMS = { { key = "BAD_ITEM", name = "Invalid Item", itemID = 0, slot = 61 } }
+matrixOutput = runCreateWith({
+    key = "VALID_BEFORE_ITEM",
+    name = "Valid Before Item",
+    body = "#showtooltip Valid",
+    scope = "general",
+})
+check(matrixOutput:find("[PLAN_ENTRY_INVALID]", 1, true) ~= nil and #macroStore == 0,
+    "malformed item entry blocks all macro mutations during validation")
+namespace.UNIVERSAL_ITEMS = originalItemsForPlanValidation
+
+local originalRollbackAP = namespace.AUTOPILOT_MACROS
+local originalRollbackSpells = namespace.UNIVERSAL_SPELLS
+local originalRollbackItems = namespace.UNIVERSAL_ITEMS
+local originalRollbackActionInfo = GetActionInfo
+local originalRollbackCursorInfo = GetCursorInfo
+local originalRollbackClearCursor = ClearCursor
+local originalRollbackPickupMacro = PickupMacro
+local originalRollbackPickupAction = PickupAction
+local originalRollbackPickupItem = PickupItem
+local originalRollbackPlaceAction = PlaceAction
+local originalRollbackDeleteMacro = DeleteMacro
+local rollbackActions, rollbackCursor = {}, nil
+local failRollbackPlacement = false
+namespace.AUTOPILOT_MACROS = {}
+namespace.UNIVERSAL_SPELLS = {}
+namespace.UNIVERSAL_ITEMS = {}
+GetActionInfo = function(slot)
+    local action = rollbackActions[slot]
+    if action then
+        return action.actionType, action.actionID
+    end
+end
+GetCursorInfo = function()
+    return rollbackCursor and rollbackCursor.actionType or nil
+end
+ClearCursor = function() rollbackCursor = nil end
+PickupMacro = function(index)
+    rollbackCursor = { actionType = "macro", actionID = index }
+end
+PickupAction = function(slot)
+    rollbackCursor = rollbackActions[slot]
+    rollbackActions[slot] = nil
+end
+PickupItem = function(itemID)
+    rollbackCursor = { actionType = "item", actionID = itemID }
+end
+PlaceAction = function(slot)
+    if failRollbackPlacement then
+        return
+    end
+    if rollbackCursor then
+        rollbackActions[slot] = rollbackCursor
+        rollbackCursor = nil
+    end
+end
+DeleteMacro = function(index)
+    table.remove(macroStore, index)
+    for slot, action in pairs(rollbackActions) do
+        if action.actionType == "macro" then
+            if action.actionID == index then
+                rollbackActions[slot] = nil
+            elseif action.actionID > index then
+                action.actionID = action.actionID - 1
+            end
+        end
+    end
+end
+
+failRollbackPlacement = true
+matrixOutput = runCreateWith({
+    key = "ROLLBACK_FAIL",
+    slot = 61,
+    name = "RollbackFail",
+    body = "#showtooltip RollbackFail",
+    scope = "general",
+}, nil, nil, "run")
+check(matrixOutput:find("Partial failure", 1, true) ~= nil
+    and ForeverAltsMacrosDB.rollbackSnapshots["TestCharacter-TestRealm"] ~= nil,
+    "partial apply saves a rollback snapshot")
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("rollback")
+check(#macroStore == 0 and ForeverAltsMacrosDB.rollbackSnapshots["TestCharacter-TestRealm"] == nil
+    and ForeverAltsMacrosDB.macroOwnerships["general:RollbackFail"] == nil
+    and table.concat(messages, "\n"):find("Rollback complete", 1, true) ~= nil,
+    "rollback removes an addon-created macro after a partial placement failure")
+
+failRollbackPlacement = false
+rollbackActions[61] = { actionType = "item", actionID = 777 }
+runCreateWith({
+    key = "ROLLBACK_OK",
+    slot = 61,
+    name = "RollbackOK",
+    body = "#showtooltip RollbackOK",
+    scope = "general",
+}, nil, nil, "run")
+check(rollbackActions[61] and rollbackActions[61].actionType == "macro",
+    "successful apply replaces the planned action slot")
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("rollback")
+check(#macroStore == 0 and rollbackActions[61] and rollbackActions[61].actionType == "item"
+    and rollbackActions[61].actionID == 777
+    and ForeverAltsMacrosDB.macroOwnerships["general:RollbackOK"] == nil,
+    "rollback restores the previous action and removes the created macro")
+
+rollbackActions[61] = nil
+runCreateWith({
+    key = "ROLLBACK_MACRO_GUARD",
+    slot = 61,
+    name = "RollMacroEdit",
+    body = "#showtooltip Managed",
+    scope = "general",
+}, nil, nil, "run")
+EditMacro(1, nil, "INV_MISC_QUESTIONMARK", "#showtooltip UserEdit")
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("rollback")
+check(#macroStore == 1 and macroStore[1].body == "#showtooltip UserEdit"
+    and rollbackActions[61] and rollbackActions[61].actionType == "macro",
+    "rollback leaves a macro and its slot untouched after a manual macro edit")
+
+rollbackActions[61] = nil
+runCreateWith({
+    key = "ROLLBACK_GUARD",
+    slot = 61,
+    name = "RollbackGuard",
+    body = "#showtooltip RollbackGuard",
+    scope = "general",
+}, nil, nil, "run")
+rollbackActions[61] = { actionType = "item", actionID = 999 }
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("rollback")
+check(rollbackActions[61] and rollbackActions[61].actionID == 999
+    and table.concat(messages, "\n"):find("partially complete", 1, true) ~= nil,
+    "rollback leaves an action slot untouched after a later manual change")
+
+namespace.AUTOPILOT_MACROS = originalRollbackAP
+namespace.UNIVERSAL_SPELLS = originalRollbackSpells
+namespace.UNIVERSAL_ITEMS = originalRollbackItems
+GetActionInfo = originalRollbackActionInfo
+GetCursorInfo = originalRollbackCursorInfo
+ClearCursor = originalRollbackClearCursor
+PickupMacro = originalRollbackPickupMacro
+PickupAction = originalRollbackPickupAction
+PickupItem = originalRollbackPickupItem
+PlaceAction = originalRollbackPlaceAction
+DeleteMacro = originalRollbackDeleteMacro
 
 namespace.CLASS_BLUEPRINTS = originalBlueprints
 namespace.GENERAL_MACROS = originalGeneralMacros
