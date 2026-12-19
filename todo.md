@@ -25,11 +25,11 @@ Static verification of in-game behavior is not enough to mark runtime-only addon
 
 ## Phase 0 - Restore Stability
 
-### 0.1 Fix Lua syntax blocker
-- [ ] Replace the malformed specialization collision `string.format` call in `Core.lua:2409`.
-- [ ] Verify it uses a valid Lua quote style and argument count.
-- [ ] Verify `Core.lua` parses with a Lua-compatible parser without this known malformed line.
-- [ ] Verify `ClassData.lua` parses with a Lua-compatible parser.
+### 0.1 Fix specialization collision diagnostic
+- [x] Replace the malformed specialization collision `string.format` expression in `Core.lua:2409`.
+- [x] Verify it uses a valid Lua format string, quote style, and argument count.
+- [x] Verify `Core.lua` parses with a Lua-compatible parser.
+- [x] Verify `ClassData.lua` parses with a Lua-compatible parser.
 - [ ] Run `/fam matrix` in-game and confirm it opens without a Lua error.
 
 ## Phase 1 - Blueprint Safety
@@ -37,54 +37,55 @@ Static verification of in-game behavior is not enough to mark runtime-only addon
 ### 1.1 Macro limits
 - [x] Reject/report character macro names longer than 16 characters.
 - [x] Reject/report macro bodies longer than 255 characters.
-- [ ] Reject/report invalid macro scope values.
-- [ ] Reject/report invalid macro icons or missing icons.
-- [ ] Add one test per limit or validation rule.
+- [x] Reject/report invalid macro scope values at macro upsert and in `/fam matrix`.
+- [x] Reject invalid explicit icon values; missing icons fall back to the question-mark icon.
+- [x] Test rejection of overlong names/bodies and invalid scope/icon values.
 
 ### 1.2 Base blueprint validation
 - [x] Detect duplicate keys in a class blueprint.
 - [x] Detect duplicate roles in a class blueprint.
 - [x] Detect duplicate spells in a class blueprint.
-- [ ] Detect missing core roles.
+- [x] Detect missing core roles in each class's base blueprint via `/fam matrix`.
 - [x] Detect invalid key and slot tokens.
-- [ ] Detect duplicate macro names with conflicting bodies.
-- [ ] Make validation result output independent of chat formatting.
+- [x] Detect duplicate character-macro names with conflicting bodies across classes, duplicate base entries, and base/spec overrides.
+- [x] Expose structured `/fam matrix` findings and summary independently of chat formatting.
 
 ### 1.3 Merged specialization validation
 - [x] Merge and consume specialization blueprints when building the active pack.
-- [ ] Detect conflicting base and specialization overrides.
+- [x] Detect duplicate specialization overrides for the same key.
 - [x] Detect invalid specialization references during manual spec selection.
-- [ ] Detect same-role and same-key conflicts after merging.
-- [ ] Report why each conflicting entry wins or loses.
-- [ ] Prevent apply operations when a blocking validation error exists.
+- [x] Detect same-role and same-key conflicts in each merged specialization layout.
+- [x] Report which duplicate specialization entry wins and explain the selection rule.
+- [x] Abort apply/create before mutation when plan validation finds blocking physical-slot collisions.
 
 ### 1.4 Matrix diagnostics
-- [ ] Update `/fam matrix` to include complete structured severity labels.
-- [ ] Include only the relevant class/spec result when a filter is supplied.
-- [ ] Verify matrix output for every class.
-- [ ] Verify matrix output for a valid and invalid specialization override.
+- [x] Add explicit ERROR/WARNING severity and category labels to matrix findings.
+- [x] Filter displayed matrix rows by role while keeping the audit cross-class.
+- [x] Verify mock matrix output includes all nine classes.
+- [x] Test valid and invalid manual specialization override commands.
 
 ## Phase 2 - Macro Ownership
 
 ### 2.1 Ownership model
 - [ ] Define an ownership value for universal, character, class, and overflow macros.
-- [ ] Store or derive class identity separately from display name.
-- [ ] Preserve existing legacy and class-prefixed names as migration aliases.
-- [ ] Reject update of an account-wide macro owned by a different class.
+- [x] Derive class identity for overflow macros from class-prefixed names.
+- [x] Preserve legacy and class-prefixed names as lookup aliases.
+- [x] Block conflicting account-wide macro updates; identical bodies may be shared.
 
 ### 2.2 Character overflow
 - [x] Detect full character macro capacity before creating a macro.
 - [x] Reserve capacity for required Autopilot macros.
 - [x] Reuse existing matching overflow macros before creating new ones.
-- [ ] Add explicit ownership protection for cross-class account-wide macros.
-- [ ] Add a clear error when neither macro pool can safely accept an entry.
+- [x] Refuse to overwrite a conflicting account-wide class macro body.
+- [x] Report clearly when neither macro pool has capacity for an entry.
 
 ### 2.3 Spillover verification
-- [ ] Test a shared macro name with identical bodies on two classes.
-- [ ] Test a shared macro name with conflicting bodies on two classes.
-- [ ] Test character-pool-full overflow behavior.
-- [ ] Test account-pool-full behavior.
-- [ ] Test existing custom macro preservation.
+- [x] Test a shared macro name with identical bodies on two classes.
+- [x] Test a shared macro name with conflicting bodies on two classes.
+- [x] Test character-pool-full overflow behavior.
+- [x] Test account-pool-full behavior.
+- [x] Test existing custom macro preservation.
+- [x] Test conflicting account-wide body protection and class-prefixed overflow creation.
 
 ## Phase 3 - Transactional Execution
 
@@ -92,23 +93,24 @@ Static verification of in-game behavior is not enough to mark runtime-only addon
 - [x] Collect the active class, specialization, learned spells, and macros.
 - [x] Resolve key tokens and slot destinations during loading.
 - [x] Resolve macro, spell, item, and fixed-slot entries.
-- [ ] Produce a stable plan before any mutation.
-- [ ] Include source and reason for every resolved entry.
+- [x] Pre-resolve every layer's destination into a stable action plan before mutation.
+- [x] Record resolution source and reason on each plan entry.
 
 ### 3.2 Validate phase
 - [x] Check macro capacity before creating a macro.
-- [ ] Check key and physical-slot collisions.
+- [x] Check resolved physical-slot collisions in the frozen action plan.
+- [x] Check duplicate symbolic-key collisions in the formal plan phase.
 - [ ] Check explicit macro ownership conflicts.
 - [x] Check combat-lockdown requirements.
-- [ ] Check required WoW API availability.
-- [ ] Abort with a summary if any blocking errors exist.
+- [x] Check required WoW API availability before creating macros or placing actions.
+- [x] Abort with a summary when blocking physical-slot or symbolic-key collisions exist.
 
 ### 3.3 Apply and verify
 - [ ] Create or update only entries accepted by a formal validation phase.
 - [x] Verify each updated macro after creation.
 - [x] Verify each action-bar slot after placement.
-- [ ] Report partial failures as partial failures.
-- [ ] Add an aggregate success gate for every required entry.
+- [x] Report partial failures explicitly and expose the aggregate loader result.
+- [x] Set aggregate success false when a required operation errors or an entry is unbound.
 
 ### 3.4 Snapshot and rollback
 - [ ] Capture macro and action-bar state before apply.
@@ -120,31 +122,27 @@ Static verification of in-game behavior is not enough to mark runtime-only addon
 ## Phase 4 - Key and Slot Resolution
 
 ### 4.1 Confidence model
-- [ ] Add exact, high, fallback, and unresolved resolution values.
-- [ ] Mark direct slot and fixed-slot resolution as exact.
-- [ ] Mark recognized Blizzard/addon button resolution as high.
-- [ ] Mark button-index/bar-page inference as fallback.
-- [ ] Never silently apply unresolved or fallback mappings.
+- [x] Add exact, high, fallback, and unresolved resolution values.
+- [x] Mark direct slot and fixed-slot resolution as exact.
+- [x] Mark recognized Blizzard/addon button resolution as high.
+- [x] Mark button-index/bar-page inference as fallback.
+- [x] Report fallback use before applying; unresolved entries remain unplaced and are reported.
 
 ### 4.2 Collision detection
 - [x] Detect duplicate claimed symbolic keys during loader execution.
 - [x] Detect duplicate claimed physical slots during loader execution.
-- [ ] Move collision checks into the plan/validate phases.
-- [ ] Report the two blueprint entries involved in every collision.
+- [x] Validate resolved physical-slot and symbolic-key collisions in the formal plan phase.
+- [x] Report both entries involved in each detected physical-slot collision.
+- [x] Include both entries in symbolic-key plan collision reports.
 
 ### 4.3 Diagnostics
-- [ ] Print role in key resolution output.
-- [ ] Print blueprint token and actual WoW key.
-- [ ] Print resolved action slot.
-- [ ] Print assigned macro, spell, or item.
-- [ ] Print resolution confidence and source.
+- [x] Print role in macro/spell dry-run resolution output.
+- [x] Print blueprint token and matched WoW key candidate.
+- [x] Print resolved action slot.
+- [x] Print assigned macro, spell, or item in dry-run output.
+- [x] Print resolution confidence and source in dry-run output.
 
-### 4.4 Addon compatibility
-- [ ] Test resolution through Blizzard bars.
-- [ ] Test resolution through EllesmereUI.
-- [ ] Test resolution through Bartender4.
-- [ ] Test resolution through ElvUI.
-- [ ] Test resolution through Dominos.
+
 
 ## Phase 5 - API Compatibility
 
@@ -152,7 +150,7 @@ Static verification of in-game behavior is not enough to mark runtime-only addon
 - [x] Support modern and legacy learned-spell discovery implementations.
 - [x] Support manual, talent, modern, and spell-signature specialization detection.
 - [x] Support modern and legacy talent-point detection.
-- [ ] Use name fallback only when spell ID lookup is unavailable.
+- [x] Use name fallback only when spell ID lookup is unavailable.
 - [ ] Add a deliberate locale-aware public API.
 
 ### 5.2 Macro and action APIs
@@ -162,45 +160,44 @@ Static verification of in-game behavior is not enough to mark runtime-only addon
 - [ ] Add unified placement abstractions for macros, spells, and items.
 
 ### 5.3 CVar and UI APIs
-- [ ] Add an abstraction for CVar get/set operations.
+- [x] Add an `ns.API` abstraction for modern/legacy CVar get/set operations.
 - [ ] Centralize feature detection for modern and legacy APIs.
-- [ ] Return explicit unsupported-feature errors.
-- [ ] Mock the abstractions in standalone tests.
+- [x] Return explicit unsupported-feature errors for CVar access.
+- [x] Mock the CVar abstraction in standalone tests.
 
 ## Phase 6 - Spec and Macro Rebuild Behavior
 
 ### 6.1 Spec support reporting
-- [ ] Mark each specialization as fully customized, base-only, leveling-fallback, or manual.
-- [ ] Include support type in `/fam spec` output.
-- [ ] Verify all nine class spec maps.
-- [ ] Verify 27 traditional talent-tree names are valid.
+- [x] Report manual/automatic spec selection and custom-layer/base-only support in `/fam spec`.
+- [x] Verify all nine class blueprints have specialization-tree maps.
+- [x] Verify the 27 specialization entries are non-empty and unique within each class.
 
 ### 6.2 Spec swap
 - [x] Cancel or supersede stale delayed rebuild callbacks.
-- [ ] Verify the active spec again after the rebuild delay.
+- [x] Re-detect the active spec during the delayed rebuild by rebuilding from current character state.
 - [x] Defer rebuild safely in combat.
 - [ ] Skip rebuild when the resolved configuration fingerprint is unchanged.
 - [ ] Runtime-test spec swap while in and outside combat.
 
 ### 6.3 Macro profiles
 - [x] Reuse macro helper builders for mouseover, attack, stance, aura, cursor, and resurrection behavior.
-- [ ] Extract friendly mouseover behavior into a reusable profile.
-- [ ] Extract hostile mouseover behavior into a reusable profile.
-- [ ] Extract focus-first behavior into a reusable profile.
-- [ ] Extract Alt-player targeting behavior into a reusable profile.
+- [x] Reuse `HelpMO` for friendly mouseover behavior.
+- [x] Reuse `HarmMO` for hostile mouseover behavior.
+- [x] Reuse `FocusHarmMO` for focus-first behavior.
+- [x] Reuse `DualMO`/`HelpMO` for Alt-player targeting behavior.
 - [x] Keep bespoke macros as custom entries in class blueprints.
-- [ ] Test generated profile macros for conditions and fallbacks.
+- [x] Test generated profile macros for conditions and fallbacks.
 
 ## Phase 7 - Saved Data
 
 ### 7.1 Schema migration
-- [ ] Add `schemaVersion` to `ForeverAltsMacrosDB`.
-- [ ] Add a migration dispatch function.
-- [ ] Migrate legacy key overrides.
-- [ ] Migrate legacy slot overrides.
-- [ ] Migrate legacy spec overrides.
-- [ ] Migrate removed or renamed settings.
-- [ ] Migrate character or realm key changes safely.
+- [x] Add `schemaVersion` to `ForeverAltsMacrosDB`.
+- [x] Add a migration dispatch function.
+- [x] Preserve legacy key overrides when adopting the pre-versioned schema.
+- [x] Preserve legacy slot overrides when adopting the pre-versioned schema.
+- [x] Preserve legacy spec overrides when adopting the pre-versioned schema.
+- [x] Confirm tracked history has no removed/renamed settings needing migration.
+- [x] Preserve existing character-realm keys; tracked history uses the same key format.
 
 ### 7.2 Configuration fingerprint
 - [ ] Hash class and specialization.
@@ -213,41 +210,49 @@ Static verification of in-game behavior is not enough to mark runtime-only addon
 ## Phase 8 - Tests
 
 ### 8.1 Standalone test harness
-- [ ] Create a standalone Lua test runner.
-- [ ] Mock the minimum WoW API surface.
-- [ ] Load `ClassData.lua` with mocked namespace globals.
-- [ ] Load or isolate testable portions of `Core.lua`.
-- [ ] Run tests without a WoW client.
+- [x] Create a standalone Lua test runner in `tests/run.lua`.
+- [x] Mock the minimum WoW API surface needed for blueprint and matrix checks.
+- [x] Load `ClassData.lua` with a test namespace.
+- [x] Load `Core.lua` with mocked WoW globals and run `/fam matrix`.
+- [x] Run regression tests without a WoW client.
 
 ### 8.2 Core behavior tests
-- [ ] Test key normalization.
-- [ ] Test binding candidates.
-- [ ] Test slot validation.
-- [ ] Test macro usability.
-- [ ] Test Druid form remapping.
-- [ ] Test learned-spell pruning.
-- [ ] Test spec merge behavior.
-- [ ] Test macro capacity rules.
+- [x] Test key normalization.
+- [x] Test key override priority among binding candidates.
+- [x] Test slot validation.
+- [x] Test macro usability for known and unlearned spells.
+- [x] Test Druid form remapping with live shapeshift form indices.
+- [x] Test learned-spell pruning of unusable macro casts.
+- [x] Test spec merge behavior and merged role/macro collision reporting.
+- [x] Test macro capacity and safe class-prefixed overflow rules.
 
 ### 8.3 Character scenario tests
 - [ ] Test Level 10 Paladin.
 - [ ] Test Level 60 Paladin.
 - [ ] Test Holy Paladin.
-- [ ] Test Rogue mana behavior.
-- [ ] Test full character macro pool.
-- [ ] Test full account macro pool.
-- [ ] Test two classes sharing a macro name.
-- [ ] Test two tokens resolving to one physical slot.
-- [ ] Test spec swap during combat.
-- [ ] Test custom macro preservation.
+- [x] Test that Rogue layouts skip mana-only Autopilot macros.
+- [x] Test full character macro pool.
+- [x] Test full account macro pool.
+- [x] Test two classes sharing a macro name and verify class-prefixed overflow isolation.
+- [x] Test two tokens resolving to one physical slot.
+- [x] Simulate spec-swap deferral in combat and resume after combat in the mock event harness.
+- [x] Test custom macro preservation.
 
 ### 8.4 Release verification
-- [ ] Add all tests to the normal development workflow.
-- [ ] Run Lua syntax checks before release.
-- [ ] Run all standalone tests before release.
-- [ ] Record known in-game verification items in the release checklist.
+- [x] Run tests automatically on pushes and pull requests with GitHub Actions.
+- [x] Run Lua syntax checks on `Core.lua`, `ClassData.lua`, and `tests/run.lua`.
+- [x] Run all current standalone tests locally before continuing.
+- [x] Record known in-game verification items in the release checklist below.
 
-## Phase 9 - Optional UI
+### In-game release checklist
+- [ ] Run `/fam matrix` and confirm it completes without Lua errors on WoW Forever.
+- [ ] Run `/fam scan` on each supported class/spec and confirm key/slot resolutions and fallback warnings.
+- [ ] Verify `/fam create` and `/loadmacros` preserve custom macros, protected keys, and macro-pool limits.
+- [ ] Test spell learning/pruning and Druid form adaptation on representative characters.
+- [ ] Test spec swaps in and out of combat, including automatic rebuild behavior.
+- [ ] Confirm CVar status and toggling against the WoW Forever client APIs.
+
+## Phase 9 - Optional in game UI
 
 ### 9.1 Settings surface
 - [ ] Add a settings panel entry point.

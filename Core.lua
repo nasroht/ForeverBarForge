@@ -4,6 +4,8 @@ local PREFIX        = "|cff33ff99[ForeverAltsMacros]|r "
 local WARN_PREFIX   = "|cffffaa00[ForeverAltsMacros]|r "
 local ERR_PREFIX    = "|cffff4444[ForeverAltsMacros]|r "
 
+ns.API = type(ns.API) == "table" and ns.API or {}
+
 local function Print(msg)
     DEFAULT_CHAT_FRAME:AddMessage(PREFIX .. tostring(msg))
 end
@@ -22,7 +24,44 @@ local function GetCharKey()
     return name .. "-" .. realm
 end
 
+local CURRENT_DB_SCHEMA_VERSION = 1
+local DB_MIGRATIONS = {
+    [0] = function(db)
+        db.keyOverrides = type(db.keyOverrides) == "table" and db.keyOverrides or {}
+        db.slotOverrides = type(db.slotOverrides) == "table" and db.slotOverrides or {}
+        db.protectedKeys = type(db.protectedKeys) == "table" and db.protectedKeys or {}
+        db.specOverrides = type(db.specOverrides) == "table" and db.specOverrides or {}
+        if type(db.disableAutoPush) ~= "boolean" then
+            db.disableAutoPush = false
+        end
+        if type(db.autoApplyOnSpecSwap) ~= "boolean" then
+            db.autoApplyOnSpecSwap = false
+        end
+    end,
+}
+
+local function MigrateSavedVariables()
+    if type(ForeverAltsMacrosDB) ~= "table" then
+        ForeverAltsMacrosDB = {}
+    end
+    local version = tonumber(ForeverAltsMacrosDB.schemaVersion)
+    if not version or version < 0 or version ~= math.floor(version) then
+        version = 0
+    end
+    while version < CURRENT_DB_SCHEMA_VERSION do
+        local migration = DB_MIGRATIONS[version]
+        if not migration then
+            Err(string.format("No SavedVariables migration exists from schema version %d.", version))
+            return
+        end
+        migration(ForeverAltsMacrosDB)
+        version = version + 1
+        ForeverAltsMacrosDB.schemaVersion = version
+    end
+end
+
 local function EnsureDB()
+    MigrateSavedVariables()
     if type(ForeverAltsMacrosDB) ~= "table" then
         ForeverAltsMacrosDB = {}
     end
@@ -52,37 +91,59 @@ local function EnsureDB()
 end
 
 -- Optional autoPushSpellToActionBar CVar enforcement (prevents spec swaps / training from cluttering free slots).
-local function GetAutoPushCVar()
+function ns.API.GetCVar(name)
+    local lastError
     if type(C_CVar) == "table" and type(C_CVar.GetCVar) == "function" then
-        local ok, val = pcall(C_CVar.GetCVar, "autoPushSpellToActionBar")
+        local ok, val = pcall(C_CVar.GetCVar, name)
         if ok and val ~= nil then
             return tostring(val)
+        elseif not ok then
+            lastError = tostring(val)
         end
     end
     if type(GetCVar) == "function" then
-        local ok, val = pcall(GetCVar, "autoPushSpellToActionBar")
+        local ok, val = pcall(GetCVar, name)
         if ok and val ~= nil then
             return tostring(val)
+        elseif not ok then
+            lastError = tostring(val)
         end
     end
-    return nil
+    if lastError then
+        return nil, "CVar read failed: " .. lastError
+    end
+    return nil, "unsupported feature: no CVar read API is available"
 end
 
-local function SetAutoPushCVar(val)
-    local strVal = tostring(val)
+function ns.API.SetCVar(name, value)
+    local strValue = tostring(value)
+    local lastError
     if type(C_CVar) == "table" and type(C_CVar.SetCVar) == "function" then
-        local ok = pcall(C_CVar.SetCVar, "autoPushSpellToActionBar", strVal)
+        local ok, err = pcall(C_CVar.SetCVar, name, strValue)
         if ok then
             return true
         end
+        lastError = tostring(err)
     end
     if type(SetCVar) == "function" then
-        local ok = pcall(SetCVar, "autoPushSpellToActionBar", strVal)
+        local ok, err = pcall(SetCVar, name, strValue)
         if ok then
             return true
         end
+        lastError = tostring(err)
     end
-    return false
+    if lastError then
+        return false, "CVar write failed: " .. lastError
+    end
+    return false, "unsupported feature: no CVar write API is available"
+end
+
+local function GetAutoPushCVar()
+    return ns.API.GetCVar("autoPushSpellToActionBar")
+end
+
+local function SetAutoPushCVar(value)
+    return ns.API.SetCVar("autoPushSpellToActionBar", value)
 end
 
 local function EnforceAutoPushSetting(quiet)
@@ -90,14 +151,25 @@ local function EnforceAutoPushSetting(quiet)
     if not ForeverAltsMacrosDB.disableAutoPush then
         return false
     end
-    local cur = GetAutoPushCVar()
+    local cur, readError = GetAutoPushCVar()
+    if cur == nil then
+        if not quiet then
+            Warn(readError)
+        end
+        return false, readError
+    end
     if cur ~= "0" then
-        if SetAutoPushCVar("0") then
+        local success, setError = SetAutoPushCVar("0")
+        if success then
             if not quiet then
                 Print("Enforced autoPushSpellToActionBar = 0 (free action bar slots protected).")
             end
             return true
         end
+        if not quiet then
+            Warn(setError)
+        end
+        return false, setError
     end
     return false
 end
@@ -167,7 +239,7 @@ local function GetSlotFromButton(btn)
     if type(btn.CalculateAction) == "function" then
         local ok, slot = pcall(btn.CalculateAction, btn)
         if ok and IsValidStaticSlot(slot) then
-            return slot
+            return slot, "high"
         end
     end
 
@@ -179,7 +251,7 @@ local function GetSlotFromButton(btn)
             if page then
                 local slot = id + (page - 1) * 12
                 if IsValidStaticSlot(slot) then
-                    return slot
+                    return slot, "fallback"
                 end
             end
         end
@@ -189,25 +261,25 @@ local function GetSlotFromButton(btn)
     if type(btn.GetAction) == "function" then
         local ok, actionType, actionId = pcall(btn.GetAction, btn)
         if ok and actionType == "action" and IsValidStaticSlot(actionId) then
-            return actionId
+            return actionId, "high"
         end
     end
 
     -- 4. LibActionButton-1.0 internal state
     if IsValidStaticSlot(btn._state_action) then
-        return btn._state_action
+        return btn._state_action, "high"
     end
 
     -- 5. Blizzard ActionButton / EllesmereUIActionBars
     if IsValidStaticSlot(btn.action) then
-        return btn.action
+        return btn.action, "high"
     end
 
     -- 6. Fallback: SecureActionButtonTemplate explicit "action" attribute
     if type(btn.GetAttribute) == "function" then
         local ok, attrAction = pcall(btn.GetAttribute, btn, "action")
         if ok and IsValidStaticSlot(attrAction) then
-            return attrAction
+            return attrAction, "high"
         end
     end
 
@@ -225,11 +297,11 @@ local function ResolveBindingCommandToSlot(cmd)
         local n = tonumber(bar1Idx)
         if n and n >= 1 and n <= 12 then
             local btn = _G["ActionButton" .. n]
-            local slot = GetSlotFromButton(btn)
+            local slot, confidence = GetSlotFromButton(btn)
             if slot and slot >= 1 and slot <= 12 then
-                return slot
+                return slot, confidence or "high"
             end
-            return n
+            return n, "fallback"
         end
     end
 
@@ -241,9 +313,12 @@ local function ResolveBindingCommandToSlot(cmd)
         local barInfo = ns.BLIZZARD_MULTIBAR_MAP and ns.BLIZZARD_MULTIBAR_MAP[bIdx]
         if barInfo and nIdx and nIdx >= 1 and nIdx <= 12 then
             local btn = _G[barInfo.prefix .. nIdx]
-            local slot = GetSlotFromButton(btn) or (barInfo.base + nIdx)
+            local slot, confidence = GetSlotFromButton(btn)
+            if not slot then
+                slot, confidence = barInfo.base + nIdx, "fallback"
+            end
             if IsValidStaticSlot(slot) then
-                return slot
+                return slot, confidence or "high"
             end
         end
     end
@@ -252,16 +327,16 @@ local function ResolveBindingCommandToSlot(cmd)
     local frameName = cmd:match("^CLICK%s+([^:]+)")
     if frameName then
         local btn = _G[frameName]
-        local slot = GetSlotFromButton(btn)
+        local slot, confidence = GetSlotFromButton(btn)
         if IsValidStaticSlot(slot) then
-            return slot
+            return slot, confidence or "high"
         end
 
         local clickBar1Idx = frameName:match("^ActionButton(%d+)$")
         if clickBar1Idx then
             local n = tonumber(clickBar1Idx)
             if n and n >= 1 and n <= 12 then
-                return n
+                return n, "fallback"
             end
         end
 
@@ -273,7 +348,7 @@ local function ResolveBindingCommandToSlot(cmd)
                     if n and n >= 1 and n <= 12 then
                         local fallbackSlot = barInfo.base + n
                         if IsValidStaticSlot(fallbackSlot) then
-                            return fallbackSlot
+                            return fallbackSlot, "fallback"
                         end
                     end
                 end
@@ -435,11 +510,11 @@ local function ResolveKeyTokenToSlot(keyToken, fixedSlot)
 
     local slotOverride = ForeverAltsMacrosDB.slotOverrides[keyToken]
     if IsValidStaticSlot(slotOverride) then
-        return slotOverride, "SLOT_OVERRIDE", keyToken
+        return slotOverride, "SLOT_OVERRIDE", keyToken, "exact"
     end
 
     if IsValidStaticSlot(fixedSlot) then
-        return fixedSlot, "FIXED_SLOT", keyToken or ("SLOT" .. tostring(fixedSlot))
+        return fixedSlot, "FIXED_SLOT", keyToken or ("SLOT" .. tostring(fixedSlot)), "exact"
     end
 
     local candidates = GetCandidateKeys(keyToken)
@@ -449,14 +524,14 @@ local function ResolveKeyTokenToSlot(keyToken, fixedSlot)
         local cmd = LookupAnyBinding(wowKey)
         if cmd then
             lastCmd = cmd
-            local slot = ResolveBindingCommandToSlot(cmd)
+            local slot, confidence = ResolveBindingCommandToSlot(cmd)
             if IsValidStaticSlot(slot) then
-                return slot, cmd, wowKey
+                return slot, cmd, wowKey, confidence or "high"
             end
         end
     end
 
-    return nil, lastCmd, candidates
+    return nil, lastCmd, candidates, "unresolved"
 end
 
 local function IsProtectedAutopilotMacro(name)
@@ -1149,7 +1224,7 @@ end
 
 -- Reserve Character-Specific macro slots for Consumable Autopilot:
 -- 7 for mana classes (HP+..Band+), 5 for non-mana classes (Rogue/Warrior skip MP+ & Drink+).
--- Class macros overflow to General (unprefixed) once remaining class capacity is reached.
+-- Class macros overflow to General with class-prefixed names once remaining class capacity is reached.
 local function GetAutopilotReservedSlots(classToken)
     return IsManaClass(classToken) and 7 or 5
 end
@@ -1175,7 +1250,19 @@ local function GetEffectiveClassCharCap(classToken)
     return math.max(0, maxChar - remainingReserve)
 end
 
+local function IsValidMacroIcon(icon)
+    if type(icon) == "string" then
+        return icon:match("^%s*$") == nil
+    end
+    return type(icon) == "number" and icon > 0 and icon < math.huge and icon == math.floor(icon)
+end
+
 local function UpsertMacro(entry, classToken, compiledBody)
+    local scope = entry and (entry.scope or "character")
+    if scope ~= "character" and scope ~= "general" then
+        return nil, "invalid_scope", nil
+    end
+
     if entry and entry.preserveExisting then
         local maxGlobal = MAX_ACCOUNT_MACROS or 120
         local idx = (type(GetMacroIndexByName) == "function") and GetMacroIndexByName(entry.name) or 0
@@ -1196,10 +1283,14 @@ local function UpsertMacro(entry, classToken, compiledBody)
     if #body > 255 then
         return nil, "body_too_long", nil
     end
+    local icon = entry.icon
+    if icon ~= nil and not IsValidMacroIcon(icon) then
+        return nil, "invalid_icon", nil
+    end
 
     local maxGlobal = MAX_ACCOUNT_MACROS or 120
     local maxChar = MAX_CHARACTER_MACROS or 18
-    local icon = entry.icon or "INV_MISC_QUESTIONMARK"
+    icon = icon or "INV_MISC_QUESTIONMARK"
 
     if entry.scope == "general" then
         local existingIdx = FindGeneralMacroByName(entry.name)
@@ -1226,17 +1317,29 @@ local function UpsertMacro(entry, classToken, compiledBody)
 
     local legacyPrefixedName = MakePrefixedName(classToken, entry.name)
     local preferChar = entry.preferChar == true
+    local overflowName = legacyPrefixedName
     local existingIdx = FindClassOrOverflowMacro(entry, legacyPrefixedName, preferChar)
     if existingIdx then
-        local existingName = GetMacroInfo(existingIdx)
+        local existingName, _, existingBody = GetMacroInfo(existingIdx)
         if IsProtectedAutopilotMacro(existingName) then
             return nil, "protected_autopilot", nil
         end
-        -- Auto-migrate any old class-prefixed overflow macro (e.g. PAL_Divine Shiel) to clean unprefixed name.
-        local renameTo = (existingName == legacyPrefixedName and existingName ~= entry.name) and entry.name or nil
-        EditMacro(existingIdx, renameTo, icon, body)
-        local tab = (existingIdx > maxGlobal) and "char" or "overflow"
-        return existingIdx, "updated", tab
+        if existingIdx <= maxGlobal and existingName ~= legacyPrefixedName and existingBody ~= body then
+            existingIdx = FindGeneralMacroByName(legacyPrefixedName)
+            if existingIdx then
+                existingName, _, existingBody = GetMacroInfo(existingIdx)
+                if existingBody ~= body then
+                    return nil, "cross_class_macro_conflict", nil
+                end
+            end
+        end
+        if existingIdx then
+            local renameTo = (existingIdx > maxGlobal and existingName == legacyPrefixedName
+                and existingName ~= entry.name) and entry.name or nil
+            EditMacro(existingIdx, renameTo, icon, body)
+            local tab = (existingIdx > maxGlobal) and "char" or "overflow"
+            return existingIdx, "updated", tab
+        end
     end
 
     local numGlobal, numChar = GetNumMacros()
@@ -1249,13 +1352,16 @@ local function UpsertMacro(entry, classToken, compiledBody)
         return newIdx, "created", "char"
     end
 
-    -- If Character tab is full for a preferChar macro, reuse any existing General copy before creating another.
+    -- If Character tab is full, reuse this class's prefixed overflow macro before creating another.
     if preferChar then
-        local fallbackIdx = FindClassOrOverflowMacro(entry, legacyPrefixedName, false)
+        local fallbackIdx = FindGeneralMacroByName(legacyPrefixedName)
         if fallbackIdx then
-            local existingName = GetMacroInfo(fallbackIdx)
+            local existingName, _, existingBody = GetMacroInfo(fallbackIdx)
             if IsProtectedAutopilotMacro(existingName) then
                 return nil, "protected_autopilot", nil
+            end
+            if existingBody ~= body then
+                return nil, "cross_class_macro_conflict", nil
             end
             EditMacro(fallbackIdx, nil, icon, body)
             return fallbackIdx, "updated", "overflow"
@@ -1263,7 +1369,7 @@ local function UpsertMacro(entry, classToken, compiledBody)
     end
 
     if numGlobal < maxGlobal then
-        local newIdx = CreateMacro(entry.name, icon, body, false)
+        local newIdx = CreateMacro(overflowName, icon, body, false)
         if not newIdx then
             return nil, "create_failed", nil
         end
@@ -1454,8 +1560,8 @@ local function VerifySpellOnSlot(slot, rec)
     if actionType ~= "spell" then
         return false
     end
-    if rec.spellID and actionId == rec.spellID then
-        return true
+    if rec.spellID then
+        return actionId == rec.spellID
     end
     local placedName = GetSpellNameByID(actionId)
     if placedName and rec.name and NormalizeSpellName(placedName) == NormalizeSpellName(rec.name) then
@@ -1725,6 +1831,7 @@ local function MergeSlotsWithSpec(blueprint, specKey, includeFallback)
                     specOverride = specKey,
                 }
             end
+            applied[key] = true
         end
     end
 
@@ -1777,6 +1884,7 @@ local function BuildPackForCurrentCharacter(learnedSpells)
         if slotDef.spells then
             spellEntries[#spellEntries + 1] = {
                 key            = slotDef.key,
+                slot           = slotDef.slot,
                 role           = slotDef.role,
                 spells         = slotDef.spells,
                 onlyIfEmpty    = slotDef.onlyIfEmpty,
@@ -1834,14 +1942,89 @@ local function FormatReplaceNote(slot, targetType, targetKey)
     return " [would replace " .. desc .. "]"
 end
 
-local function RunLoader(mode)
-    if mode ~= "scan" and InCombatLockdown() then
-        Err("Cannot create or place macros while in combat. Leave combat and run /loadmacros again.")
-        return
+local function CollectMissingLoaderAPIs(mode, macroEntries, spellEntries, learnedSpells, actionPlan)
+    local missing = {}
+    local function requireFunction(name)
+        if type(_G[name]) ~= "function" then
+            missing[#missing + 1] = name
+        end
+    end
+    local function hasLayerSlot(layerPlan)
+        for _, planEntry in ipairs(layerPlan) do
+            if planEntry.slot then
+                return true
+            end
+        end
+        return false
+    end
+    local function hasAnyActionSlot()
+        for _, layerPlan in pairs(actionPlan) do
+            if hasLayerSlot(layerPlan) then
+                return true
+            end
+        end
+        return false
     end
 
-    if mode == "run" then
-        EnforceAutoPushSetting(false)
+    if mode ~= "scan" and (#macroEntries > 0 or #(ns.AUTOPILOT_MACROS or {}) > 0) then
+        requireFunction("GetNumMacros")
+        requireFunction("GetMacroInfo")
+        requireFunction("CreateMacro")
+        requireFunction("EditMacro")
+    end
+
+    if mode == "run" and hasAnyActionSlot() then
+        requireFunction("GetActionInfo")
+        requireFunction("ClearCursor")
+        requireFunction("PlaceAction")
+
+        if hasLayerSlot(actionPlan.macros) or hasLayerSlot(actionPlan.autopilot) then
+            requireFunction("PickupMacro")
+        end
+
+        for index, spellEntry in ipairs(spellEntries) do
+            if actionPlan.spells[index].slot and FindFirstLearnedSpell(spellEntry.spells, learnedSpells) then
+                local spellBookPickup = type(PickupSpellBookItem) == "function"
+                    or (type(C_SpellBook) == "table" and type(C_SpellBook.PickupSpellBookItem) == "function")
+                local spellIdPickup = type(PickupSpell) == "function"
+                    or (type(C_Spell) == "table" and type(C_Spell.PickupSpell) == "function")
+                if not spellBookPickup and not spellIdPickup then
+                    missing[#missing + 1] = "spell pickup API (legacy or modern)"
+                    break
+                end
+            end
+        end
+
+        if hasLayerSlot(actionPlan.items) then
+            local itemCountAPI = type(GetItemCount) == "function"
+                or (type(C_Item) == "table" and type(C_Item.GetItemCount) == "function")
+            local itemPickupAPI = type(PickupItem) == "function"
+                or (type(C_Item) == "table" and type(C_Item.PickupItem) == "function")
+            if not itemCountAPI then
+                missing[#missing + 1] = "item-count API (legacy or modern)"
+            end
+            if not itemPickupAPI then
+                missing[#missing + 1] = "item pickup API (legacy or modern)"
+            end
+        end
+    end
+
+    return missing
+end
+
+local function RunLoader(mode)
+    if mode ~= "scan" then
+        ns.LAST_LOADER_RESULT = nil
+    end
+    if mode ~= "scan" then
+        if type(InCombatLockdown) ~= "function" then
+            Err("Required WoW API unavailable: InCombatLockdown.")
+            return
+        end
+        if InCombatLockdown() then
+            Err("Cannot create or place macros while in combat. Leave combat and run /loadmacros again.")
+            return
+        end
     end
 
     local learnedSpells, scannedAny = BuildLearnedSpellSet()
@@ -1878,6 +2061,152 @@ local function RunLoader(mode)
     local claimedKeys = {}
     local claimedSlots = {}
 
+    local actionPlan = {
+        macros = {},
+        autopilot = {},
+        spells = {},
+        items = {},
+    }
+    local function PlanEntries(entries, layer, layerPlan)
+        for _, entry in ipairs(entries or {}) do
+            local slot, command, matched, confidence = ResolveKeyTokenToSlot(entry.key, entry.slot)
+            local source = "unresolved"
+            local reason
+            if command == "SLOT_OVERRIDE" then
+                source = "slot override"
+            elseif command == "FIXED_SLOT" then
+                source = "fixed slot"
+            elseif slot then
+                source = "binding"
+            end
+            if slot then
+                reason = "resolved via " .. source
+            elseif command then
+                reason = "binding command " .. tostring(command) .. " did not resolve to a static slot"
+            else
+                reason = "none of the candidate bindings resolved"
+            end
+
+            local planEntry = {
+                layer = layer,
+                token = entry.key,
+                role = entry.role,
+                label = entry.name or (type(entry.spells) == "table" and table.concat(entry.spells, " / "))
+                    or (entry.itemID and tostring(entry.itemID)),
+                slot = slot,
+                command = command,
+                matched = matched,
+                source = source,
+                confidence = confidence or "unresolved",
+                reason = reason,
+            }
+            layerPlan[#layerPlan + 1] = planEntry
+        end
+    end
+
+    PlanEntries(macroEntries, "M", actionPlan.macros)
+    PlanEntries(ns.AUTOPILOT_MACROS, "A", actionPlan.autopilot)
+    PlanEntries(spellEntries, "S", actionPlan.spells)
+    PlanEntries(ns.UNIVERSAL_ITEMS, "I", actionPlan.items)
+
+    local planCollisions = {}
+    local planKeyCollisions = {}
+    local plannedSlots = {}
+    local plannedKeys = {}
+    local orderedPlans = { actionPlan.macros, actionPlan.autopilot, actionPlan.spells, actionPlan.items }
+    for _, layerPlan in ipairs(orderedPlans) do
+        for _, planEntry in ipairs(layerPlan) do
+            local previousKeyEntry = plannedKeys[planEntry.token]
+            if previousKeyEntry and previousKeyEntry.slot and planEntry.slot
+                and previousKeyEntry.slot ~= planEntry.slot then
+                planKeyCollisions[#planKeyCollisions + 1] = {
+                    first = previousKeyEntry,
+                    second = planEntry,
+                }
+            elseif not previousKeyEntry or (not previousKeyEntry.slot and planEntry.slot) then
+                plannedKeys[planEntry.token] = planEntry
+            end
+            if planEntry.slot then
+                local previous = plannedSlots[planEntry.slot]
+                if previous and previous.token ~= planEntry.token then
+                    planCollisions[#planCollisions + 1] = {
+                        slot = planEntry.slot,
+                        first = previous,
+                        second = planEntry,
+                    }
+                elseif not previous then
+                    plannedSlots[planEntry.slot] = planEntry
+                end
+            end
+        end
+    end
+
+    local function DescribePlanEntry(planEntry)
+        local role = planEntry.role and (" {" .. planEntry.role .. "}") or ""
+        local label = planEntry.label and (" -> \"" .. tostring(planEntry.label) .. "\"") or ""
+        return string.format("%s [%s]%s%s", planEntry.layer, tostring(planEntry.token), role, label)
+    end
+
+    for _, collision in ipairs(planKeyCollisions) do
+        local message = string.format(
+            "[PLAN_KEY_COLLISION] token %s resolves to different slots (%s: %s, %s: %s).",
+            tostring(collision.first.token), DescribePlanEntry(collision.first), tostring(collision.first.slot),
+            DescribePlanEntry(collision.second), tostring(collision.second.slot))
+        if mode == "scan" then
+            Warn("[WARNING]" .. message)
+        else
+            Err("[ERROR]" .. message)
+        end
+    end
+
+    for _, collision in ipairs(planCollisions) do
+        local message = string.format("[PLAN_SLOT_COLLISION] slot %d is claimed by %s and %s.",
+            collision.slot, DescribePlanEntry(collision.first), DescribePlanEntry(collision.second))
+        if mode == "scan" then
+            Warn("[WARNING]" .. message)
+        else
+            Err("[ERROR]" .. message)
+        end
+    end
+    if mode ~= "scan" and (#planCollisions > 0 or #planKeyCollisions > 0) then
+        if #planCollisions > 0 then
+            Print(string.format("Plan validation blocked: %d physical slot collision(s); no macros or action bars were changed.",
+                #planCollisions))
+            if #planKeyCollisions > 0 then
+                Print(string.format("Plan validation also found %d symbolic key collision(s).", #planKeyCollisions))
+            end
+        elseif #planKeyCollisions > 0 then
+            Print(string.format(
+                "Plan validation blocked: %d symbolic key collision(s); no macros or action bars were changed.",
+                #planKeyCollisions))
+        end
+        return
+    end
+
+    local missingAPIs = CollectMissingLoaderAPIs(mode, macroEntries, spellEntries, learnedSpells, actionPlan)
+    if #missingAPIs > 0 then
+        Err("Required WoW API unavailable: " .. table.concat(missingAPIs, ", ")
+            .. ". No macros or action bars were changed.")
+        return
+    end
+
+    if mode == "run" then
+        local plans = { actionPlan.macros, actionPlan.autopilot, actionPlan.spells, actionPlan.items }
+        for _, layerPlan in ipairs(plans) do
+            for _, planEntry in ipairs(layerPlan) do
+                if planEntry.confidence == "fallback" then
+                    Warn(string.format(
+                        "[WARNING][FALLBACK_SLOT] [%s] inferred slot %d from %s; verify with /fam scan or pin it with /fam slot.",
+                        tostring(planEntry.token), planEntry.slot, planEntry.source))
+                end
+            end
+        end
+    end
+
+    if mode == "run" then
+        EnforceAutoPushSetting(false)
+    end
+
     -- Pre-check keys where an active spec override defines a learned plain spell (so base macros don't shadow spec spells).
     local specSpellOwnedKeys = {}
     if mode ~= "create" then
@@ -1892,23 +2221,27 @@ local function RunLoader(mode)
     end
 
     -- Layer 1: [M] Macros (General + Class; spec preference precedes base fallback on the same key)
-    for _, entry in ipairs(macroEntries) do
+    for entryIndex, entry in ipairs(macroEntries) do
+        local roleTag = entry.role and (" {" .. entry.role .. "}") or ""
         if IsProtectedKey(entry.key) then
             protectedSkipped = protectedSkipped + 1
             claimedKeys[entry.key] = "PROTECTED"
             if mode == "scan" then
-                Print(string.format("  [M][PROTECTED] [%s] -> \"%s\" (skipped by /fam protect)", entry.key, entry.name))
+                Print(string.format("  [M][PROTECTED] [%s]%s -> \"%s\" (skipped by /fam protect)",
+                    entry.key, roleTag, entry.name))
             end
         else
-            local slot, cmdOrLast, matchedOrCandidates = ResolveKeyTokenToSlot(entry.key, entry.slot)
+            local resolution = actionPlan.macros[entryIndex]
+            local slot, cmdOrLast, matchedOrCandidates = resolution.slot, resolution.command, resolution.matched
             if claimedKeys[entry.key] or (slot and claimedSlots[slot]) then
                 if mode == "scan" then
-                    Print(string.format("  [M][SKIP] [%s] -> \"%s\" (claimed by higher-priority macro)", entry.key,
-                        entry.name))
+                    Print(string.format("  [M][SKIP] [%s]%s -> \"%s\" (claimed by higher-priority macro)",
+                        entry.key, roleTag, entry.name))
                 end
             elseif entry.isSpecFallback and specSpellOwnedKeys[entry.key] then
                 if mode == "scan" then
-                    Print(string.format("  [M][SKIP] [%s] -> \"%s\" (spec spell takes priority)", entry.key, entry.name))
+                    Print(string.format("  [M][SKIP] [%s]%s -> \"%s\" (spec spell takes priority)",
+                        entry.key, roleTag, entry.name))
                 end
             else
                 local compiledBody, wasAdapted = CompileMacroBodyForCharacter(entry, classToken, learnedSpells,
@@ -1933,8 +2266,8 @@ local function RunLoader(mode)
                             end
                         end
                         Print(string.format(
-                            "  [M][UNLEARNED] [%s] -> \"%s\" (%s; %s — won't create)%s",
-                            entry.key, entry.name, entry.scope, tostring(usableReason), wouldRemove
+                            "  [M][UNLEARNED] [%s]%s -> \"%s\" (%s; %s — won't create)%s",
+                            entry.key, roleTag, entry.name, entry.scope, tostring(usableReason), wouldRemove
                         ))
                     elseif slot then
                         claimedKeys[entry.key] = "M"
@@ -1945,19 +2278,20 @@ local function RunLoader(mode)
                         end
                         local specTag = entry.specOverride and (" [spec:" .. entry.specOverride .. "]") or ""
                         Print(string.format(
-                            "  [M][OK] [%s] -> \"%s\" (%s)%s%s => key '%s' (%s) -> slot %d%s",
-                            entry.key, entry.name, entry.scope,
+                            "  [M][OK] [%s]%s -> \"%s\" (%s)%s%s => key '%s' (%s) -> slot %d [via %s, %s confidence]%s",
+                            entry.key, roleTag, entry.name, entry.scope,
                             specTag,
                             wasAdapted and " [leveling-adapted]" or "",
-                            tostring(matchedOrCandidates), tostring(cmdOrLast), slot, replaceNote
+                            tostring(matchedOrCandidates), tostring(cmdOrLast), slot, resolution.source,
+                            resolution.confidence, replaceNote
                         ))
                         modifierConflicts = modifierConflicts +
                             CheckMacroModifierConflicts(entry, resolvedWowKey, compiledBody)
                     else
                         claimedKeys[entry.key] = "M"
                         Warn(string.format(
-                            "  [M][UNBOUND] [%s] -> \"%s\" (%s) (tried: %s%s)",
-                            entry.key, entry.name, entry.scope,
+                            "  [M][UNBOUND] [%s]%s -> \"%s\" (%s) (tried: %s%s)",
+                            entry.key, roleTag, entry.name, entry.scope,
                             FormatCandidates(matchedOrCandidates),
                             cmdOrLast and (", last cmd: " .. tostring(cmdOrLast)) or ""
                         ))
@@ -1980,6 +2314,10 @@ local function RunLoader(mode)
                             Warn(string.format(
                                 "  Character class cap (%d slots reserved for Autopilot) and General (120/120) tabs are full; skipping \"%s\" [%s].",
                                 GetAutopilotReservedSlots(classToken), entry.name, entry.key))
+                        elseif status == "cross_class_macro_conflict" then
+                            Err(string.format(
+                                '  Skipped "%s" [%s]: an account-wide macro with the same name has a different body; refusing to overwrite it.',
+                                entry.name, entry.key))
                         else
                             Err(string.format("  Failed \"%s\" [%s]: %s", entry.name, entry.key, tostring(status)))
                         end
@@ -2042,7 +2380,7 @@ local function RunLoader(mode)
     local apStyle = DetectAutopilotNamingStyle()
 
     if mode ~= "create" and ns.AUTOPILOT_MACROS then
-        for _, ap in ipairs(ns.AUTOPILOT_MACROS) do
+        for apIndex, ap in ipairs(ns.AUTOPILOT_MACROS) do
             if ap.manaOnly and not usesMana then
                 if mode == "scan" then
                     Print(string.format("  [A][SKIP] [%s] -> \"%s\" (non-mana class)", ap.key, ap.name))
@@ -2057,7 +2395,8 @@ local function RunLoader(mode)
                         Print(string.format("  [A][PROTECTED] [%s] -> \"%s\" (skipped by /fam protect)", ap.key, ap.name))
                     end
                 else
-                    local slot, cmdOrLast, matchedOrCandidates = ResolveKeyTokenToSlot(ap.key, ap.slot)
+                    local resolution = actionPlan.autopilot[apIndex]
+                    local slot, cmdOrLast, matchedOrCandidates = resolution.slot, resolution.command, resolution.matched
                     if claimedKeys[ap.key] or (slot and claimedSlots[slot]) then
                         apSkipped = apSkipped + 1
                         apSkippedDetails[#apSkippedDetails + 1] = ap.name ..
@@ -2074,9 +2413,9 @@ local function RunLoader(mode)
                             local replaceNote = FormatReplaceNote(slot, "macro", matchedApName)
                             local stubNote = (not apIdx) and (" [will create " .. apStyle .. " stub]") or ""
                             Print(string.format(
-                                "  [A][OK] [%s] -> \"%s\" (Autopilot)%s => key '%s' (%s) -> slot %d%s",
+                                "  [A][OK] [%s] -> \"%s\" (Autopilot)%s => key '%s' (%s) -> slot %d [via %s, %s confidence]%s",
                                 ap.key, matchedApName, stubNote, tostring(matchedOrCandidates), tostring(cmdOrLast), slot,
-                                replaceNote
+                                resolution.source, resolution.confidence, replaceNote
                             ))
                         else
                             apUnbound = apUnbound + 1
@@ -2124,34 +2463,37 @@ local function RunLoader(mode)
     local spellsPlaced, spellsSkipped, spellsUnbound = 0, 0, 0
 
     if mode ~= "create" then
-        for _, sp in ipairs(spellEntries) do
+        for spellIndex, sp in ipairs(spellEntries) do
+            local roleTag = sp.role and (" {" .. sp.role .. "}") or ""
             if IsProtectedKey(sp.key) then
                 spellsSkipped = spellsSkipped + 1
                 protectedSkipped = protectedSkipped + 1
                 if mode == "scan" then
-                    Print(string.format("  [S][PROTECTED] [%s] -> %s (skipped by /fam protect)", sp.key,
-                        table.concat(sp.spells, " / ")))
+                    Print(string.format("  [S][PROTECTED] [%s]%s -> %s (skipped by /fam protect)",
+                        sp.key, roleTag, table.concat(sp.spells, " / ")))
                 end
             else
-                local slot, cmdOrLast, matchedOrCandidates = ResolveKeyTokenToSlot(sp.key, sp.slot)
+                local resolution = actionPlan.spells[spellIndex]
+                local slot, cmdOrLast, matchedOrCandidates = resolution.slot, resolution.command, resolution.matched
                 if claimedKeys[sp.key] or (slot and claimedSlots[slot]) then
                     spellsSkipped = spellsSkipped + 1
                     if mode == "scan" then
-                        Print(string.format("  [S][SKIP] [%s] -> \"%s\" (claimed by higher layer)", sp.key,
-                            table.concat(sp.spells, " / ")))
+                        Print(string.format("  [S][SKIP] [%s]%s -> \"%s\" (claimed by higher layer)",
+                            sp.key, roleTag, table.concat(sp.spells, " / ")))
                     end
                 elseif sp.onlyIfEmpty and slot and type(HasAction) == "function" and HasAction(slot) then
                     spellsSkipped = spellsSkipped + 1
                     if mode == "scan" then
-                        Print(string.format("  [S][KEEP] [%s] -> slot %d already occupied (preserving custom mount)",
-                            sp.key, slot))
+                        Print(string.format("  [S][KEEP] [%s]%s -> slot %d already occupied (preserving custom mount)",
+                            sp.key, roleTag, slot))
                     end
                 else
                     local rec, matchedSpellName = FindFirstLearnedSpell(sp.spells, learnedSpells)
                     if not rec then
                         spellsSkipped = spellsSkipped + 1
                         if mode == "scan" then
-                            Print(string.format("  [S][UNLEARNED] [%s] -> %s", sp.key, table.concat(sp.spells, " / ")))
+                            Print(string.format("  [S][UNLEARNED] [%s]%s -> %s",
+                                sp.key, roleTag, table.concat(sp.spells, " / ")))
                         end
                     elseif mode == "scan" then
                         if slot then
@@ -2161,15 +2503,16 @@ local function RunLoader(mode)
                             local replaceNote = FormatReplaceNote(slot, "spell", matchedSpellName)
                             local specTag = sp.specOverride and (" [spec:" .. sp.specOverride .. "]") or ""
                             Print(string.format(
-                                "  [S][OK] [%s] -> \"%s%s\"%s => key '%s' (%s) -> slot %d%s",
-                                sp.key, tostring(matchedSpellName), rankNote, specTag,
-                                tostring(matchedOrCandidates), tostring(cmdOrLast), slot, replaceNote
+                                "  [S][OK] [%s]%s -> \"%s%s\"%s => key '%s' (%s) -> slot %d [via %s, %s confidence]%s",
+                                sp.key, roleTag, tostring(matchedSpellName), rankNote, specTag,
+                                tostring(matchedOrCandidates), tostring(cmdOrLast), slot, resolution.source,
+                                resolution.confidence, replaceNote
                             ))
                         else
                             spellsUnbound = spellsUnbound + 1
                             Warn(string.format(
-                                "  [S][UNBOUND] [%s] -> \"%s\" (tried: %s%s)",
-                                sp.key, tostring(matchedSpellName), FormatCandidates(matchedOrCandidates),
+                                "  [S][UNBOUND] [%s]%s -> \"%s\" (tried: %s%s)",
+                                sp.key, roleTag, tostring(matchedSpellName), FormatCandidates(matchedOrCandidates),
                                 cmdOrLast and (", last cmd: " .. tostring(cmdOrLast)) or ""
                             ))
                         end
@@ -2201,7 +2544,7 @@ local function RunLoader(mode)
     local placedItemNames = {}
 
     if mode ~= "create" and ns.UNIVERSAL_ITEMS then
-        for _, item in ipairs(ns.UNIVERSAL_ITEMS) do
+        for itemIndex, item in ipairs(ns.UNIVERSAL_ITEMS) do
             if IsProtectedKey(item.key) then
                 itemsSkipped = itemsSkipped + 1
                 protectedSkipped = protectedSkipped + 1
@@ -2209,7 +2552,8 @@ local function RunLoader(mode)
                     Print(string.format("  [I][PROTECTED] [%s] -> \"%s\" (skipped by /fam protect)", item.key, item.name))
                 end
             else
-                local slot, cmdOrLast, matchedOrCandidates = ResolveKeyTokenToSlot(item.key, item.slot)
+                local resolution = actionPlan.items[itemIndex]
+                local slot, cmdOrLast, matchedOrCandidates = resolution.slot, resolution.command, resolution.matched
                 if claimedKeys[item.key] or (slot and claimedSlots[slot]) then
                     itemsSkipped = itemsSkipped + 1
                 elseif GetBagItemCount(item.itemID) <= 0 then
@@ -2223,8 +2567,9 @@ local function RunLoader(mode)
                         claimedSlots[slot] = "I"
                         local replaceNote = FormatReplaceNote(slot, "item", item.itemID)
                         Print(string.format(
-                            "  [I][OK] [%s] -> \"%s\" => key '%s' (%s) -> slot %d%s",
-                            item.key, item.name, tostring(matchedOrCandidates), tostring(cmdOrLast), slot, replaceNote
+                            "  [I][OK] [%s] -> \"%s\" => key '%s' (%s) -> slot %d [via %s, %s confidence]%s",
+                            item.key, item.name, tostring(matchedOrCandidates), tostring(cmdOrLast), slot,
+                            resolution.source, resolution.confidence, replaceNote
                         ))
                     else
                         itemsUnbound = itemsUnbound + 1
@@ -2273,8 +2618,20 @@ local function RunLoader(mode)
             genCreated, genUpdated, overflowCreated, overflowUpdated, numGlobal, maxGlobal,
             unlearnedSkipped, errors
         ))
+        ns.LAST_LOADER_RESULT = {
+            mode = mode,
+            success = errors == 0,
+            errors = errors,
+            unbound = 0,
+        }
+        if errors > 0 then
+            Warn(string.format("[RESULT] Partial failure: %d macro operation(s) failed.", errors))
+        else
+            Print("[RESULT] Macro creation completed successfully.")
+        end
         Print("Run /reload now to save new/updated macros to WTF.")
     else
+        local totalUnbound = unbound + apUnbound + spellsUnbound + itemsUnbound
         Print(string.format(
             "[M] Macros: Char +%d/~%d (%d/%d) | General +%d/~%d, Overflow +%d/~%d (%d/%d) | %d placed, %d unlearned skipped (%d removed)%s",
             charCreated, charUpdated, numChar, maxChar,
@@ -2292,6 +2649,18 @@ local function RunLoader(mode)
             itemsPlaced, itemNote,
             protectedSkipped, modifierConflicts, errors
         ))
+        ns.LAST_LOADER_RESULT = {
+            mode = mode,
+            success = errors == 0 and totalUnbound == 0,
+            errors = errors,
+            unbound = totalUnbound,
+        }
+        if ns.LAST_LOADER_RESULT.success then
+            Print("[RESULT] All required entries completed successfully.")
+        else
+            Warn(string.format("[RESULT] Partial failure: %d operation error(s), %d unbound entry/entries.",
+                errors, totalUnbound))
+        end
         Print("Run /reload now to save new/updated macros to WTF.")
     end
 
@@ -2321,6 +2690,8 @@ local function PrintRoleMatrix(filterRole)
     local keyCollisions = 0
     local missingCore = 0
     local dupSpells = 0
+    local invalidMacroScopes = 0
+    local invalidMacroIcons = 0
     local totalOverflow = 0
     local offRoleCount = 0
     local maxGlobal = MAX_ACCOUNT_MACROS or 120
@@ -2328,6 +2699,54 @@ local function PrintRoleMatrix(filterRole)
     local roleMap = {}           -- role -> classToken -> label
     local globalMacroBodies = {} -- macroName -> { cls = cls, body = body }
     local coreRoles = { CC1 = true, INTERRUPT = true, DISPEL = true, DEF_PANIC = true, DEF_SHIELD = true }
+    local findings = {}
+
+    local function RecordFinding(severity, code, message, quiet)
+        findings[#findings + 1] = {
+            severity = severity,
+            code = code,
+            message = message,
+        }
+        if not quiet then
+            Warn(message)
+        end
+    end
+
+    local function DescribeSlotContent(slot)
+        if slot.clear then
+            return "clear"
+        elseif slot.macro then
+            return "macro \"" .. tostring(slot.macro.name) .. "\""
+        elseif slot.spells and slot.spells[1] then
+            return "spell \"" .. tostring(slot.spells[1]) .. "\""
+        end
+        return "empty action"
+    end
+
+    local function AuditMacroBody(macroName, body, classToken, specKey)
+        local name = tostring(macroName or "<unnamed>")
+        local existing = globalMacroBodies[name]
+        local location = classToken .. (specKey and ("/" .. specKey) or "")
+        if existing and existing.body ~= body then
+            keyCollisions = keyCollisions + 1
+            local existingLocation = existing.cls .. (existing.spec and ("/" .. existing.spec) or "")
+            RecordFinding("ERROR", "MACRO_COLLISION",
+                string.format('  [ERROR][MACRO_COLLISION] "%s" has different bodies for %s and %s!',
+                    name, existingLocation, location))
+        elseif not existing then
+            globalMacroBodies[name] = { cls = classToken, spec = specKey, body = body }
+        end
+    end
+
+    local function AuditMacroIcon(macro, classToken, specKey)
+        local icon = macro.icon
+        if icon ~= nil and not IsValidMacroIcon(icon) then
+            invalidMacroIcons = invalidMacroIcons + 1
+            RecordFinding("ERROR", "INVALID_MACRO_ICON" .. (specKey and (":" .. specKey) or ""),
+                string.format("  [ERROR][INVALID_MACRO_ICON%s] %s macro \"%s\" has invalid icon value.",
+                    specKey and (":" .. specKey) or "", classToken, tostring(macro.name)))
+        end
+    end
 
     for _, cls in ipairs(classOrder) do
         local bp = ns.CLASS_BLUEPRINTS and ns.CLASS_BLUEPRINTS[cls]
@@ -2340,22 +2759,25 @@ local function PrintRoleMatrix(filterRole)
             for _, s in ipairs(bp.slots) do
                 if seenKeys[s.key] then
                     keyCollisions = keyCollisions + 1
-                    Warn(string.format("  [COLLISION] %s defines key [%s] twice!", cls, s.key))
+                    RecordFinding("ERROR", "KEY_COLLISION",
+                        string.format("  [ERROR][KEY_COLLISION] %s defines key [%s] twice!", cls, s.key))
                 end
                 seenKeys[s.key] = true
 
+                if s.macro then
+                    local scope = s.macro.scope
+                    if scope ~= nil and scope ~= "character" and scope ~= "general" then
+                        invalidMacroScopes = invalidMacroScopes + 1
+                        RecordFinding("ERROR", "INVALID_MACRO_SCOPE",
+                            string.format("  [ERROR][INVALID_MACRO_SCOPE] %s macro \"%s\" has invalid scope \"%s\".",
+                                cls, tostring(s.macro.name), tostring(scope)))
+                    end
+                    AuditMacroIcon(s.macro, cls)
+                end
+
                 if s.macro and (s.macro.scope or "character") == "character" then
                     charMacroCount = charMacroCount + 1
-                    local prev = globalMacroBodies[s.macro.name]
-                    if prev and prev.cls ~= cls and prev.body ~= (s.macro.body or "") then
-                        keyCollisions = keyCollisions + 1
-                        Warn(string.format(
-                            '  [MACRO COLLISION] "%s" has different bodies on %s and %s!',
-                            s.macro.name, prev.cls, cls
-                        ))
-                    elseif not prev then
-                        globalMacroBodies[s.macro.name] = { cls = cls, body = s.macro.body or "" }
-                    end
+                    AuditMacroBody(s.macro.name, s.macro.body or "", cls)
                 end
 
                 if s.spells then
@@ -2364,8 +2786,9 @@ local function PrintRoleMatrix(filterRole)
                         if exactKey ~= "" then
                             if seenSpells[exactKey] and seenSpells[exactKey] ~= s.key then
                                 dupSpells = dupSpells + 1
-                                Warn(string.format("  [DUPLICATE] %s places \"%s\" on both [%s] and [%s]!", cls, spName,
-                                    seenSpells[exactKey], s.key))
+                                RecordFinding("WARNING", "DUPLICATE_SPELL",
+                                    string.format("  [WARNING][DUPLICATE_SPELL] %s places \"%s\" on both [%s] and [%s]!",
+                                        cls, spName, seenSpells[exactKey], s.key))
                             else
                                 seenSpells[exactKey] = s.key
                             end
@@ -2376,7 +2799,8 @@ local function PrintRoleMatrix(filterRole)
                 if s.role then
                     if seenRoles[s.role] then
                         keyCollisions = keyCollisions + 1
-                        Warn(string.format("  [COLLISION] %s defines role %s twice!", cls, s.role))
+                        RecordFinding("ERROR", "ROLE_COLLISION",
+                            string.format("  [ERROR][ROLE_COLLISION] %s defines role %s twice!", cls, s.role))
                     end
                     seenRoles[s.role] = true
                     roleMap[s.role] = roleMap[s.role] or {}
@@ -2393,24 +2817,83 @@ local function PrintRoleMatrix(filterRole)
             local specExtraMacros = 0
             if type(bp.specs) == "table" then
                 local baseMacroNames = {}
+                local baseSlotsByKey = {}
                 for _, s in ipairs(bp.slots) do
                     if s.macro then baseMacroNames[s.macro.name] = true end
+                    baseSlotsByKey[s.key] = s
                 end
-                for specKey, _ in pairs(bp.specs) do
+                for specKey, specDef in pairs(bp.specs) do
+                    local specSlots = (type(specDef) == "table" and type(specDef.slots) == "table")
+                        and specDef.slots or {}
+                    local overrideByKey = {}
+                    for _, override in ipairs(specSlots) do
+                        local previous = overrideByKey[override.key]
+                        if previous then
+                            keyCollisions = keyCollisions + 1
+                            RecordFinding("ERROR", "SPEC_OVERRIDE_COLLISION:" .. specKey,
+                                string.format(
+                                    "  [ERROR][SPEC_OVERRIDE_COLLISION:%s] %s key [%s] is assigned more than once: later %s wins over earlier %s.",
+                                    specKey, cls, tostring(override.key), DescribeSlotContent(override),
+                                    DescribeSlotContent(previous)))
+                        end
+                        overrideByKey[override.key] = override
+                    end
+                    for _, override in ipairs(specSlots) do
+                        if overrideByKey[override.key] == override then
+                            local baseSlot = baseSlotsByKey[override.key]
+                            if baseSlot then
+                                local resolution = override.clear
+                                    and "the base entry is suppressed"
+                                    or "the spec entry is tried first and the base entry remains as fallback"
+                                RecordFinding("INFO", "SPEC_OVERRIDE:" .. specKey,
+                                    string.format(
+                                        "  [INFO][SPEC_OVERRIDE:%s] %s key [%s]: %s replaces %s; %s.",
+                                        specKey, cls, tostring(override.key), DescribeSlotContent(override),
+                                        DescribeSlotContent(baseSlot), resolution), true)
+                            end
+                        end
+                    end
                     local mergedSpec = MergeSlotsWithSpec(bp, specKey, false)
                     local specSeenSpells = {}
+                    local specSeenKeys = {}
+                    local specSeenRoles = {}
                     for _, ms in ipairs(mergedSpec) do
+                        if ms.key then
+                            if specSeenKeys[ms.key] then
+                                keyCollisions = keyCollisions + 1
+                                RecordFinding("ERROR", "KEY_COLLISION:" .. specKey,
+                                    string.format("  [ERROR][KEY_COLLISION:%s] %s defines key [%s] more than once after merge.",
+                                        specKey, cls, ms.key))
+                            else
+                                specSeenKeys[ms.key] = true
+                            end
+                        end
+                        if ms.role then
+                            if specSeenRoles[ms.role] then
+                                keyCollisions = keyCollisions + 1
+                                RecordFinding("ERROR", "ROLE_COLLISION:" .. specKey,
+                                    string.format("  [ERROR][ROLE_COLLISION:%s] %s defines role %s more than once after merge.",
+                                        specKey, cls, ms.role))
+                            else
+                                specSeenRoles[ms.role] = true
+                            end
+                        end
+                        if ms.macro and ms.specOverride and (ms.macro.scope or "character") == "character" then
+                            AuditMacroBody(ms.macro.name, ms.macro.body or "", cls, specKey)
+                        end
+                        if ms.macro and ms.specOverride then
+                            local scope = ms.macro.scope
+                            if scope ~= nil and scope ~= "character" and scope ~= "general" then
+                                invalidMacroScopes = invalidMacroScopes + 1
+                                RecordFinding("ERROR", "INVALID_MACRO_SCOPE:" .. specKey,
+                                    string.format("  [ERROR][INVALID_MACRO_SCOPE:%s] %s macro \"%s\" has invalid scope \"%s\".",
+                                        specKey, cls, tostring(ms.macro.name), tostring(scope)))
+                            end
+                            AuditMacroIcon(ms.macro, cls, specKey)
+                        end
                         if ms.macro and (ms.macro.scope or "character") == "character" and not baseMacroNames[ms.macro.name] then
                             baseMacroNames[ms.macro.name] = true
                             specExtraMacros = specExtraMacros + 1
-                            local prev = globalMacroBodies[ms.macro.name]
-                            if prev and prev.cls ~= cls and prev.body ~= (ms.macro.body or "") then
-                                keyCollisions = keyCollisions + 1
-                                Warn(string.format("  [MACRO COLLISION:%s] " % s " has different bodies on %s and %s!",
-                                    specKey, ms.macro.name, prev.cls, cls))
-                            elseif not prev then
-                                globalMacroBodies[ms.macro.name] = { cls = cls, body = ms.macro.body or "" }
-                            end
                         end
                         if ms.spells then
                             for _, spName in ipairs(ms.spells) do
@@ -2418,8 +2901,9 @@ local function PrintRoleMatrix(filterRole)
                                 if exactKey ~= "" then
                                     if specSeenSpells[exactKey] and specSeenSpells[exactKey] ~= ms.key then
                                         dupSpells = dupSpells + 1
-                                        Warn(string.format("  [DUPLICATE:%s] %s places \"%s\" on both [%s] and [%s]!",
-                                            specKey, cls, spName, specSeenSpells[exactKey], ms.key))
+                                        RecordFinding("WARNING", "DUPLICATE_SPELL:" .. specKey,
+                                            string.format("  [WARNING][DUPLICATE_SPELL:%s] %s places \"%s\" on both [%s] and [%s]!",
+                                                specKey, cls, spName, specSeenSpells[exactKey], ms.key))
                                     else
                                         specSeenSpells[exactKey] = ms.key
                                     end
@@ -2439,8 +2923,9 @@ local function PrintRoleMatrix(filterRole)
             for roleName in pairs(coreRoles) do
                 if not seenRoles[roleName] then
                     missingCore = missingCore + 1
-                    Warn(string.format("  [MISSING] %s has no entry for core role %s (%s).", cls, roleName,
-                        tostring(ns.ROLES[roleName])))
+                    RecordFinding("ERROR", "MISSING_CORE_ROLE",
+                        string.format("  [ERROR][MISSING_CORE_ROLE] %s has no entry for core role %s (%s).", cls, roleName,
+                            tostring(ns.ROLES[roleName])))
                 end
             end
         end
@@ -2465,8 +2950,9 @@ local function PrintRoleMatrix(filterRole)
     local baseGeneral = ns.GENERAL_MACROS and #ns.GENERAL_MACROS or 0
     local projectedGeneral = baseGeneral + totalOverflow
     if projectedGeneral > maxGlobal then
-        Warn(string.format("  [CAP] Projected General macro usage (%d/%d) exceeds account limit!", projectedGeneral,
-            maxGlobal))
+        RecordFinding("ERROR", "MACRO_CAPACITY",
+            string.format("  [ERROR][MACRO_CAPACITY] Projected General macro usage (%d/%d) exceeds account limit!",
+                projectedGeneral, maxGlobal))
     end
 
     local sharedSet = BuildSharedClassMacroSet()
@@ -2478,9 +2964,24 @@ local function PrintRoleMatrix(filterRole)
     local sharedNote = (#sharedList > 0) and (" | Char-pinned shared: " .. table.concat(sharedList, ", ")) or ""
 
     Print(string.format(
-        "Matrix audit complete: %d collision(s), %d missing core role(s), %d duplicate spell(s), %d off-role slot(s) | Projected General: %d/%d (7 mana / 5 non-mana reserved)%s.",
-        keyCollisions, missingCore, dupSpells, offRoleCount, projectedGeneral, maxGlobal, sharedNote
+        "Matrix audit complete: %d collision(s), %d missing core role(s), %d duplicate spell(s), %d invalid scope(s), %d invalid icon(s), %d off-role slot(s) | Projected General: %d/%d (7 mana / 5 non-mana reserved)%s.",
+        keyCollisions, missingCore, dupSpells, invalidMacroScopes, invalidMacroIcons, offRoleCount, projectedGeneral, maxGlobal, sharedNote
     ))
+    local report = {
+        findings = findings,
+        summary = {
+            collisions = keyCollisions,
+            missingCoreRoles = missingCore,
+            duplicateSpells = dupSpells,
+            invalidMacroScopes = invalidMacroScopes,
+            invalidMacroIcons = invalidMacroIcons,
+            offRoleSlots = offRoleCount,
+            projectedGeneralMacros = projectedGeneral,
+            maxGeneralMacros = maxGlobal,
+        },
+    }
+    ns.LAST_MATRIX_AUDIT = report
+    return report
 end
 
 local function InspectActionBars()
@@ -2722,6 +3223,8 @@ local function HandleSlashCommand(input)
             local specKey, specSource, activeGroup = DetectActiveSpec(classToken, learnedSpells)
             local hasLayer = (specKey and blueprint and blueprint.specs and blueprint.specs[specKey] ~= nil) and "yes" or
                 "no (uses base)"
+            local selectionMode = (specSource == "manual override") and "manual" or "automatic"
+            local layoutSupport = (hasLayer == "yes") and "custom spec layer with base fallbacks" or "base blueprint only"
             local groupStr = activeGroup and (" | Dual Spec Group: " .. tostring(activeGroup)) or ""
             local avail = {}
             if blueprint and type(blueprint.specs) == "table" then
@@ -2729,8 +3232,9 @@ local function HandleSlashCommand(input)
                 table.sort(avail)
             end
             Print(string.format(
-                "Active spec for %s (%s): %s (via %s)%s | Spec override layer: %s",
-                charKey, tostring(classToken), tostring(specKey or "BASE"), tostring(specSource), groupStr, hasLayer
+                "Active spec for %s (%s): %s (via %s)%s | Selection: %s | Layout support: %s | Spec override layer: %s",
+                charKey, tostring(classToken), tostring(specKey or "BASE"), tostring(specSource), groupStr,
+                selectionMode, layoutSupport, hasLayer
             ))
             if #avail > 0 then
                 Print("  Defined spec override layers for " .. tostring(classToken) .. ": " .. table.concat(avail, ", "))
@@ -2768,24 +3272,34 @@ local function HandleSlashCommand(input)
     elseif cmd == "autopush" then
         local arg = (rest:match("^(%S+)$") or ""):lower()
         if arg == "" or arg == "status" then
-            local cur = GetAutoPushCVar() or "unknown"
+            local cur, cvarError = GetAutoPushCVar()
             Print(string.format(
                 "autoPushSpellToActionBar is currently %s | Enforcement of 0 is %s.",
-                cur,
+                cur or "unknown",
                 ForeverAltsMacrosDB.disableAutoPush and "ON (/fam autopush on to release)" or
                 "OFF (/fam autopush off to enforce 0)"
             ))
+            if cvarError then
+                Warn(cvarError)
+            end
         elseif arg == "off" or arg == "0" or arg == "disable" or arg == "enforce" then
             ForeverAltsMacrosDB.disableAutoPush = true
-            local ok = SetAutoPushCVar("0")
+            local ok, cvarError = SetAutoPushCVar("0")
             Print(string.format(
-                "autoPushSpellToActionBar enforcement ENABLED (set to 0%s). WoW will no longer auto-push spells onto empty slots on login or spec swaps.",
-                ok and "" or " — CVar API unavailable"
+                "autoPushSpellToActionBar enforcement ENABLED%s. WoW will no longer auto-push spells onto empty slots on login or spec swaps.",
+                ok and " (set to 0)" or ""
             ))
+            if cvarError then
+                Warn(cvarError)
+            end
         elseif arg == "on" or arg == "1" or arg == "enable" then
             ForeverAltsMacrosDB.disableAutoPush = false
-            SetAutoPushCVar("1")
-            Print("autoPushSpellToActionBar enforcement DISABLED (restored to 1).")
+            local ok, cvarError = SetAutoPushCVar("1")
+            Print(ok and "autoPushSpellToActionBar enforcement DISABLED (restored to 1)." or
+                "autoPushSpellToActionBar enforcement DISABLED.")
+            if cvarError then
+                Warn(cvarError)
+            end
         else
             Err("Usage: /fam autopush [off|on]   ('off' enforces autoPushSpellToActionBar 0; 'on' restores default 1)")
         end

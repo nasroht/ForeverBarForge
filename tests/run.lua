@@ -1,0 +1,870 @@
+local passed = 0
+
+local function check(condition, message)
+    if not condition then
+        error("FAIL: " .. message, 2)
+    end
+    passed = passed + 1
+end
+
+local function loadAddonFile(path, addonName, namespace)
+    local chunk, err = loadfile(path)
+    assert(chunk, err)
+    chunk(addonName, namespace)
+end
+
+local namespace = {}
+loadAddonFile("ClassData.lua", "ForeverAltsMacros", namespace)
+
+local function findBlueprintMacro(name)
+    for _, blueprint in pairs(namespace.CLASS_BLUEPRINTS) do
+        for _, slot in ipairs(blueprint.slots or {}) do
+            if slot.macro and slot.macro.name == name then
+                return slot.macro
+            end
+        end
+        for _, spec in pairs(blueprint.specs or {}) do
+            for _, slot in ipairs(spec.slots or {}) do
+                if slot.macro and slot.macro.name == name then
+                    return slot.macro
+                end
+            end
+        end
+    end
+end
+
+local function macroBodyContains(name, fragment)
+    local macro = findBlueprintMacro(name)
+    assert(macro, "expected profile macro exists: " .. name)
+    return macro.body:find(fragment, 1, true) ~= nil
+end
+
+check(macroBodyContains("Repentance MO", "[@mouseover,harm,nodead][]"),
+    "hostile mouseover macros retain a hostile-target fallback")
+check(macroBodyContains("Cleanse MO", "[mod:alt,@player][@mouseover,help,nodead][help,nodead][@player]"),
+    "friendly mouseover macros retain Alt-self and friendly-target fallbacks")
+check(macroBodyContains("Polymorph MO", "[@focus,harm,nodead][@mouseover,harm,nodead][]"),
+    "focus-first macros fall back to hostile mouseover and target")
+check(macroBodyContains("Redemption", "[@mouseover,help,dead][help,dead]"),
+    "resurrection macros target dead friendly mouseover or target")
+check(macroBodyContains("Blizzard Cursor", "[@cursor]"),
+    "cursor-targeted macros preserve cursor placement")
+check(macroBodyContains("Shield Wall", "[nostance:2] Defensive Stance")
+    and macroBodyContains("Shield Wall", "/cast Shield Wall"),
+    "stance macros enter the required stance before casting")
+check(macroBodyContains("Wand Shoot", "[equipped:Wands] !Shoot")
+    and macroBodyContains("Wand Shoot", "[noequipped:Wands]"),
+    "wand macros preserve equipped and unequipped fallbacks")
+
+local expectedClasses = {
+    PALADIN = { "HOLY", "PROTECTION", "RETRIBUTION" },
+    ROGUE = { "ASSASSINATION", "COMBAT", "SUBTLETY" },
+    MAGE = { "ARCANE", "FIRE", "FROST" },
+    WARLOCK = { "AFFLICTION", "DEMONOLOGY", "DESTRUCTION" },
+    DRUID = { "BALANCE", "FERAL", "RESTORATION" },
+    WARRIOR = { "ARMS", "FURY", "PROTECTION" },
+    HUNTER = { "BEAST_MASTERY", "MARKSMANSHIP", "SURVIVAL" },
+    PRIEST = { "DISCIPLINE", "HOLY", "SHADOW" },
+    SHAMAN = { "ELEMENTAL", "ENHANCEMENT", "RESTORATION" },
+}
+
+local classCount = 0
+for classToken, expectedSpecs in pairs(expectedClasses) do
+    classCount = classCount + 1
+    local blueprint = namespace.CLASS_BLUEPRINTS[classToken]
+    local specTrees = namespace.CLASS_SPEC_TREES[classToken]
+    check(type(blueprint) == "table", classToken .. " blueprint exists")
+    check(type(specTrees) == "table" and #specTrees == #expectedSpecs, classToken .. " has three spec trees")
+    for i, specName in ipairs(expectedSpecs) do
+        check(specTrees[i] == specName, classToken .. " spec tree " .. i .. " matches")
+    end
+
+    local function checkMacro(macro, label)
+        if not macro then
+            return
+        end
+        check(type(macro.name) == "string" and #macro.name > 0 and #macro.name <= 16,
+            label .. " macro name is within the WoW limit")
+        check(type(macro.body) == "string" and #macro.body <= 255,
+            label .. " macro body is within the WoW limit")
+        check(macro.scope == nil or macro.scope == "character" or macro.scope == "general",
+            label .. " macro scope is valid")
+        check(macro.icon == nil or (type(macro.icon) == "string" and macro.icon:match("%S") ~= nil) or
+            (type(macro.icon) == "number" and macro.icon > 0 and macro.icon < math.huge and
+                macro.icon == math.floor(macro.icon)),
+            label .. " macro icon is a texture string or positive integer")
+    end
+
+    for i, slot in ipairs(blueprint.slots) do
+        check(type(slot.key) == "string" and slot.key ~= "", classToken .. " slot " .. i .. " has a key")
+        checkMacro(slot.macro, classToken .. " slot " .. i)
+    end
+
+    for specName, spec in pairs(blueprint.specs or {}) do
+        for i, slot in ipairs(spec.slots or {}) do
+            checkMacro(slot.macro, classToken .. "/" .. specName .. " slot " .. i)
+        end
+    end
+end
+check(classCount == 9, "all nine class blueprints have spec mappings")
+
+local messages = {}
+DEFAULT_CHAT_FRAME = {
+    AddMessage = function(_, message)
+        messages[#messages + 1] = tostring(message)
+    end,
+}
+
+SlashCmdList = {}
+MAX_ACCOUNT_MACROS = 120
+MAX_CHARACTER_MACROS = 18
+
+function GetNumMacros()
+    return 0, 0
+end
+
+function GetMacroIndexByName()
+    return 0
+end
+
+function GetBindingAction(key)
+    if key == "NUMPAD1" then
+        return "ACTIONBUTTON1"
+    end
+end
+
+function UnitName()
+    return "TestCharacter"
+end
+
+function GetRealmName()
+    return "TestRealm"
+end
+
+function UnitClass()
+    return "Paladin", "PALADIN"
+end
+
+local addonEventFrame
+function CreateFrame()
+    local frame = { scripts = {} }
+    function frame:RegisterEvent() end
+    function frame:UnregisterEvent() end
+    function frame:SetScript(scriptName, callback)
+        self.scripts[scriptName] = callback
+    end
+    addonEventFrame = frame
+    return frame
+end
+
+loadAddonFile("Core.lua", "ForeverAltsMacros", namespace)
+
+local originalCCVar, originalGetCVar, originalSetCVar = C_CVar, GetCVar, SetCVar
+local modernWrites, legacyWrites = {}, {}
+C_CVar = {
+    GetCVar = function(name) return "modern:" .. name end,
+    SetCVar = function(name, value) modernWrites[name] = value end,
+}
+GetCVar = function(name) return "legacy:" .. name end
+SetCVar = function(name, value) legacyWrites[name] = value end
+local cvarValue = namespace.API.GetCVar("testCVar")
+check(cvarValue == "modern:testCVar", "CVar API prefers modern accessors")
+check(namespace.API.SetCVar("testCVar", 0) and modernWrites.testCVar == "0",
+    "CVar API prefers modern setters and stringifies values")
+C_CVar = {}
+check(namespace.API.GetCVar("testCVar") == "legacy:testCVar", "CVar API falls back to legacy getter")
+check(namespace.API.SetCVar("testCVar", 1) and legacyWrites.testCVar == "1",
+    "CVar API falls back to legacy setter")
+C_CVar, GetCVar, SetCVar = nil, nil, nil
+local unsupportedValue, unsupportedRead = namespace.API.GetCVar("testCVar")
+local unsupportedWrite, unsupportedSet = namespace.API.SetCVar("testCVar", 0)
+check(unsupportedValue == nil and unsupportedRead:find("unsupported feature", 1, true) ~= nil,
+    "unsupported CVar reads return an explicit error")
+check(not unsupportedWrite and unsupportedSet:find("unsupported feature", 1, true) ~= nil,
+    "unsupported CVar writes return an explicit error")
+C_CVar, GetCVar, SetCVar = originalCCVar, originalGetCVar, originalSetCVar
+
+local originalTimer, originalCombatLockdown = C_Timer, InCombatLockdown
+C_Timer = nil
+local inCombat = true
+InCombatLockdown = function() return inCombat end
+local migrationCharKey = "TestCharacter-TestRealm"
+local legacyKeyOverrides = { LEGACY_KEY = "E" }
+local legacySlotOverrides = { LEGACY_SLOT = 61 }
+local legacyProtectedKeys = { [migrationCharKey] = { LEGACY_PROTECTED = true } }
+local legacySpecOverrides = { [migrationCharKey] = "HOLY" }
+ForeverAltsMacrosDB = {
+    keyOverrides = legacyKeyOverrides,
+    slotOverrides = legacySlotOverrides,
+    protectedKeys = legacyProtectedKeys,
+    specOverrides = legacySpecOverrides,
+    disableAutoPush = true,
+    autoApplyOnSpecSwap = false,
+}
+SlashCmdList.FOREVERALTSMACROS("autoswap off")
+check(ForeverAltsMacrosDB.schemaVersion == 1, "legacy SavedVariables receive the current schema version")
+check(ForeverAltsMacrosDB.keyOverrides == legacyKeyOverrides
+    and ForeverAltsMacrosDB.slotOverrides == legacySlotOverrides
+    and ForeverAltsMacrosDB.protectedKeys == legacyProtectedKeys
+    and ForeverAltsMacrosDB.specOverrides == legacySpecOverrides
+    and legacyProtectedKeys[migrationCharKey].LEGACY_PROTECTED
+    and legacySpecOverrides[migrationCharKey] == "HOLY",
+    "schema migration preserves existing key, slot, protected-key, and spec overrides")
+ForeverAltsMacrosDB.keyOverrides = {}
+ForeverAltsMacrosDB.slotOverrides = {}
+ForeverAltsMacrosDB.protectedKeys[migrationCharKey] = {}
+ForeverAltsMacrosDB.specOverrides[migrationCharKey] = nil
+ForeverAltsMacrosDB.disableAutoPush = false
+ForeverAltsMacrosDB.keyOverrides.N2 = "NUMPAD1"
+SlashCmdList.FOREVERALTSMACROS("autoswap on")
+messages = {}
+addonEventFrame.scripts.OnEvent(addonEventFrame, "ACTIVE_TALENT_GROUP_CHANGED")
+addonEventFrame.scripts.OnUpdate(addonEventFrame, 2.1)
+local combatSwapOutput = table.concat(messages, "\n")
+check(combatSwapOutput:find("Spec swap detected in combat", 1, true) ~= nil
+    and combatSwapOutput:find("Spec swap settled", 1, true) == nil,
+    "spec swap rebuild is deferred during combat")
+inCombat = false
+addonEventFrame.scripts.OnEvent(addonEventFrame, "PLAYER_REGEN_ENABLED")
+addonEventFrame.scripts.OnUpdate(addonEventFrame, 2.1)
+local completedSwapOutput = table.concat(messages, "\n")
+check(completedSwapOutput:find("Spec swap settled", 1, true) ~= nil
+    and completedSwapOutput:find("Plan validation blocked", 1, true) ~= nil,
+    "deferred spec swap resumes after combat and validates before apply")
+SlashCmdList.FOREVERALTSMACROS("autoswap off")
+ForeverAltsMacrosDB.keyOverrides.N2 = nil
+C_Timer, InCombatLockdown = originalTimer, originalCombatLockdown
+
+local function runMatrix(arguments)
+    messages = {}
+    SlashCmdList.FOREVERALTSMACROS("matrix " .. (arguments or ""))
+    return table.concat(messages, "\n")
+end
+
+local matrixOutput = runMatrix()
+check(matrixOutput:find("Matrix audit complete:", 1, true) ~= nil, "/fam matrix completes")
+check(type(namespace.LAST_MATRIX_AUDIT) == "table"
+    and type(namespace.LAST_MATRIX_AUDIT.findings) == "table"
+    and type(namespace.LAST_MATRIX_AUDIT.summary) == "table",
+    "matrix audit exposes structured results independently of chat output")
+for _, classShort in ipairs({ "PAL", "ROG", "MAG", "WLK", "DRU", "WAR", "HUN", "PRI", "SHA" }) do
+    check(matrixOutput:find(classShort .. ":", 1, true) ~= nil, "matrix includes " .. classShort)
+end
+
+local filteredOutput = runMatrix("INTERRUPT")
+check(filteredOutput:find("INTERRUPT", 1, true) ~= nil, "role filter includes matching role")
+check(filteredOutput:find("FILLER", 1, true) == nil, "role filter excludes unrelated matrix rows")
+
+local originalBlueprintsForSpellTest = namespace.CLASS_BLUEPRINTS
+local originalGeneralForSpellTest = namespace.GENERAL_MACROS
+local originalAutopilotForSpellTest = namespace.AUTOPILOT_MACROS
+local originalUniversalSpellsForSpellTest = namespace.UNIVERSAL_SPELLS
+local originalItemsForSpellTest = namespace.UNIVERSAL_ITEMS
+local originalNumSpellTabsForSpellTest = GetNumSpellTabs
+local originalSpellTabInfoForSpellTest = GetSpellTabInfo
+local originalBookItemInfoForSpellTest = GetSpellBookItemInfo
+local originalBookItemNameForSpellTest = GetSpellBookItemName
+local originalSpellInfoForSpellTest = GetSpellInfo
+local originalGetActionInfoForSpellTest = GetActionInfo
+local originalGetCursorInfoForSpellTest = GetCursorInfo
+local originalClearCursorForSpellTest = ClearCursor
+local originalPickupSpellBookItemForSpellTest = PickupSpellBookItem
+local originalPlaceActionForSpellTest = PlaceAction
+local originalCombatForSpellTest = InCombatLockdown
+local testActionStore, testPlaceCalls = {}, 0
+local testCursor
+local function runSpellPlacementTest(learnedSpellID, placedSpellID)
+    testActionStore, testPlaceCalls, testCursor = {}, 0, nil
+    InCombatLockdown = function() return false end
+    namespace.CLASS_BLUEPRINTS = {
+        PALADIN = {
+            slots = { { key = "TEST_SPELL", slot = 61, spells = { "Known Test Spell" } } },
+            specs = {},
+        },
+    }
+    namespace.GENERAL_MACROS = {}
+    namespace.AUTOPILOT_MACROS = {}
+    namespace.UNIVERSAL_SPELLS = {}
+    namespace.UNIVERSAL_ITEMS = {}
+    GetNumSpellTabs = function() return 1 end
+    GetSpellTabInfo = function() return "Test", nil, 0, 1, false, nil end
+    GetSpellBookItemInfo = function() return "SPELL", learnedSpellID end
+    GetSpellBookItemName = function() return "Known Test Spell", "" end
+    GetSpellInfo = function(value)
+        if type(value) == "number" then
+            return "Known Test Spell"
+        end
+        return "Known Test Spell", nil, nil, nil, nil, nil, nil
+    end
+    GetActionInfo = function(slot)
+        local action = testActionStore[slot]
+        if action then
+            return action.actionType, action.actionID
+        end
+    end
+    GetCursorInfo = function()
+        return testCursor and "spell" or nil
+    end
+    ClearCursor = function() testCursor = nil end
+    PickupSpellBookItem = function() testCursor = true end
+    PlaceAction = function(slot)
+        testPlaceCalls = testPlaceCalls + 1
+        testActionStore[slot] = { actionType = "spell", actionID = placedSpellID }
+        testCursor = nil
+    end
+    messages = {}
+    SlashCmdList.FOREVERALTSMACROS("run")
+    return table.concat(messages, "\n"), testPlaceCalls, namespace.LAST_LOADER_RESULT
+end
+local mismatchOutput, mismatchPlaceCalls, mismatchResult = runSpellPlacementTest(8001, 9003)
+check(mismatchOutput:find("Verification failed placing spell", 1, true) ~= nil
+    and mismatchOutput:find("[RESULT] Partial failure", 1, true) ~= nil
+    and mismatchPlaceCalls == 2 and mismatchResult and not mismatchResult.success,
+    "known spell ID mismatch is not accepted through a matching name")
+local nameFallbackOutput, nameFallbackPlaceCalls, nameFallbackResult = runSpellPlacementTest(nil, 9003)
+check(nameFallbackOutput:find("[S] Spells: 1 placed", 1, true) ~= nil and nameFallbackPlaceCalls == 1
+    and nameFallbackResult and nameFallbackResult.success,
+    "spell-name verification is used when the learned spell has no ID")
+namespace.CLASS_BLUEPRINTS = originalBlueprintsForSpellTest
+namespace.GENERAL_MACROS = originalGeneralForSpellTest
+namespace.AUTOPILOT_MACROS = originalAutopilotForSpellTest
+namespace.UNIVERSAL_SPELLS = originalUniversalSpellsForSpellTest
+namespace.UNIVERSAL_ITEMS = originalItemsForSpellTest
+GetNumSpellTabs = originalNumSpellTabsForSpellTest
+GetSpellTabInfo = originalSpellTabInfoForSpellTest
+GetSpellBookItemInfo = originalBookItemInfoForSpellTest
+GetSpellBookItemName = originalBookItemNameForSpellTest
+GetSpellInfo = originalSpellInfoForSpellTest
+GetActionInfo = originalGetActionInfoForSpellTest
+GetCursorInfo = originalGetCursorInfoForSpellTest
+ClearCursor = originalClearCursorForSpellTest
+PickupSpellBookItem = originalPickupSpellBookItemForSpellTest
+PlaceAction = originalPlaceActionForSpellTest
+InCombatLockdown = originalCombatForSpellTest
+
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("scan")
+local scanOutput = table.concat(messages, "\n")
+check(scanOutput:find("[M][OK] [N1] {CC1}", 1, true) ~= nil,
+    "dry-run output connects blueprint role to its key token")
+check(scanOutput:find("slot 1 [via binding, fallback confidence]", 1, true) ~= nil,
+    "dry-run output reports resolved destination and plan source")
+check(scanOutput:find("slot 36 [via fixed slot, exact confidence]", 1, true) ~= nil,
+    "fixed blueprint slots are marked exact")
+
+SlashCmdList.FOREVERALTSMACROS("map N2 NUMPAD1")
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("scan")
+local duplicateSlotScan = table.concat(messages, "\n")
+check(duplicateSlotScan:find("[PLAN_SLOT_COLLISION]", 1, true) ~= nil
+    and duplicateSlotScan:find("[M][SKIP] [N2]", 1, true) ~= nil,
+    "key override resolves to a bound candidate and detects a claimed physical slot")
+ForeverAltsMacrosDB.keyOverrides.N2 = nil
+
+SlashCmdList.FOREVERALTSMACROS("map TEST_TOKEN e")
+check(ForeverAltsMacrosDB.keyOverrides.TEST_TOKEN == "E", "key override normalization uppercases ASCII")
+SlashCmdList.FOREVERALTSMACROS("slot TEST_SLOT 73")
+check(ForeverAltsMacrosDB.slotOverrides.TEST_SLOT == nil, "bonus action slots are rejected")
+SlashCmdList.FOREVERALTSMACROS("slot TEST_SLOT 61")
+check(ForeverAltsMacrosDB.slotOverrides.TEST_SLOT == 61, "valid static slot override is stored")
+SlashCmdList.FOREVERALTSMACROS("spec NOT_A_SPEC")
+check(ForeverAltsMacrosDB.specOverrides["TestCharacter-TestRealm"] == nil,
+    "invalid specialization override is not stored")
+check(table.concat(messages, "\n"):find("Unknown spec", 1, true) ~= nil,
+    "invalid specialization override reports valid-spec error")
+SlashCmdList.FOREVERALTSMACROS("spec HOLY")
+local charKey = "TestCharacter-TestRealm"
+check(ForeverAltsMacrosDB.specOverrides[charKey] == "HOLY", "manual specialization override is stored")
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("spec")
+check(table.concat(messages, "\n"):find("Layout support:", 1, true) ~= nil,
+    "spec status reports layout support")
+SlashCmdList.FOREVERALTSMACROS("spec auto")
+check(ForeverAltsMacrosDB.specOverrides[charKey] == nil, "automatic spec detection clears manual override")
+
+local paladin = namespace.CLASS_BLUEPRINTS.PALADIN
+local targetMacro
+for _, slot in ipairs(paladin.slots) do
+    if slot.macro then
+        targetMacro = slot.macro
+        break
+    end
+end
+assert(targetMacro, "Paladin has a macro to use for diagnostic tests")
+
+local originalSpellTabCount = GetNumSpellTabs
+local originalSpellTabInfo = GetSpellTabInfo
+local originalSpellInfo = GetSpellBookItemInfo
+local originalSpellName = GetSpellBookItemName
+local originalSpellInfoByID = GetSpellInfo
+local originalNumShapeshiftForms = GetNumShapeshiftForms
+local originalShapeshiftFormInfo = GetShapeshiftFormInfo
+local activeSpellNames = { "Known Test Spell" }
+GetNumSpellTabs = function() return 1 end
+GetSpellTabInfo = function() return "Test", nil, 0, #activeSpellNames, false, nil end
+GetSpellBookItemInfo = function(slot) return "SPELL", 1000 + slot end
+GetSpellBookItemName = function(slot) return activeSpellNames[slot], "" end
+
+local unlearnedMacroSlot = {
+    key = "TEST_UNLEARNED",
+    macro = {
+        name = "FAM_TEST_UNLEARN",
+        body = "#showtooltip Unlearned Test Spell\n/cast Unlearned Test Spell",
+        scope = "character",
+    },
+}
+local learnedMacroSlot = {
+    key = "TEST_KNOWN",
+    macro = {
+        name = "FAM_TEST_KNOWN",
+        body = "#showtooltip Known Test Spell\n/cast Known Test Spell",
+        scope = "character",
+    },
+}
+paladin.slots[#paladin.slots + 1] = unlearnedMacroSlot
+paladin.slots[#paladin.slots + 1] = learnedMacroSlot
+ForeverAltsMacrosDB.slotOverrides.TEST_KNOWN = 61
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("scan")
+local usabilityOutput = table.concat(messages, "\n")
+check(usabilityOutput:find("[M][UNLEARNED] [TEST_UNLEARNED]", 1, true) ~= nil,
+    "macro with no learned cast remains unusable after pruning")
+check(usabilityOutput:find("[M][OK] [TEST_KNOWN]", 1, true) ~= nil,
+    "macro requiring a learned spell is usable and planned")
+ForeverAltsMacrosDB.slotOverrides.TEST_KNOWN = nil
+paladin.slots[#paladin.slots] = nil
+paladin.slots[#paladin.slots] = nil
+
+local originalUnitClass = UnitClass
+UnitClass = function() return "Druid", "DRUID" end
+activeSpellNames = { "Maul", "Claw", "Wrath" }
+local shapeshiftSpellNames = { [4001] = "Bear Form", [4002] = "Cat Form" }
+GetSpellInfo = function(spellID) return shapeshiftSpellNames[spellID] end
+GetNumShapeshiftForms = function() return 6 end
+GetShapeshiftFormInfo = function(index)
+    if index == 4 then return nil, nil, nil, 4001 end
+    if index == 6 then return nil, nil, nil, 4002 end
+    return nil, nil, nil, 0
+end
+ForeverAltsMacrosDB.slotOverrides["1"] = 60
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("scan")
+local druidOutput = table.concat(messages, "\n")
+check(druidOutput:find('[M][OK] [1] {FILLER}', 1, true) ~= nil
+    and druidOutput:find("[leveling-adapted]", 1, true) ~= nil,
+    "Druid macros adapt to live bear and cat form indices")
+ForeverAltsMacrosDB.slotOverrides["1"] = nil
+UnitClass = originalUnitClass
+GetNumSpellTabs, GetSpellTabInfo = originalSpellTabCount, originalSpellTabInfo
+GetSpellBookItemInfo, GetSpellBookItemName = originalSpellInfo, originalSpellName
+GetSpellInfo = originalSpellInfoByID
+GetNumShapeshiftForms, GetShapeshiftFormInfo = originalNumShapeshiftForms, originalShapeshiftFormInfo
+
+UnitClass = function() return "Rogue", "ROGUE" end
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("scan")
+local rogueOutput = table.concat(messages, "\n")
+check(rogueOutput:find("[A][SKIP] [F2]", 1, true) ~= nil
+    and rogueOutput:find("[A][SKIP] [F11]", 1, true) ~= nil,
+    "Rogue scan excludes mana-only Autopilot macros")
+UnitClass = originalUnitClass
+
+local originalScope = targetMacro.scope
+targetMacro.scope = "invalid-test-scope"
+matrixOutput = runMatrix()
+check(matrixOutput:find("[ERROR][INVALID_MACRO_SCOPE]", 1, true) ~= nil, "matrix reports invalid macro scope")
+local hasStructuredScopeError = false
+for _, finding in ipairs(namespace.LAST_MATRIX_AUDIT.findings) do
+    if finding.severity == "ERROR" and finding.code == "INVALID_MACRO_SCOPE" then
+        hasStructuredScopeError = true
+        break
+    end
+end
+check(hasStructuredScopeError, "matrix report exposes invalid-scope finding fields")
+targetMacro.scope = originalScope
+
+local mage = namespace.CLASS_BLUEPRINTS.MAGE
+local sharedTestName = "FAM_TEST_SHARED"
+local sharedTestBody = "#showtooltip TestShared"
+local paladinSharedSlot = {
+    key = "TEST_SHARED_PAL",
+    macro = { name = sharedTestName, body = sharedTestBody, scope = "character" },
+}
+local mageSharedSlot = {
+    key = "TEST_SHARED_MAGE",
+    macro = { name = sharedTestName, body = sharedTestBody, scope = "character" },
+}
+paladin.slots[#paladin.slots + 1] = paladinSharedSlot
+mage.slots[#mage.slots + 1] = mageSharedSlot
+runMatrix()
+local identicalSharedBodyCollision = false
+for _, finding in ipairs(namespace.LAST_MATRIX_AUDIT.findings) do
+    if finding.code == "MACRO_COLLISION" and finding.message:find(sharedTestName, 1, true) then
+        identicalSharedBodyCollision = true
+        break
+    end
+end
+check(not identicalSharedBodyCollision, "matrix permits identical shared macro names across classes")
+
+mageSharedSlot.macro.body = sharedTestBody .. "\n# conflicting test body"
+runMatrix()
+local conflictingSharedBodyReported = false
+for _, finding in ipairs(namespace.LAST_MATRIX_AUDIT.findings) do
+    if finding.code == "MACRO_COLLISION" and finding.message:find(sharedTestName, 1, true) then
+        conflictingSharedBodyReported = true
+        break
+    end
+end
+check(conflictingSharedBodyReported, "matrix reports conflicting shared macro names across classes")
+paladin.slots[#paladin.slots] = nil
+mage.slots[#mage.slots] = nil
+
+local originalIcon = targetMacro.icon
+targetMacro.icon = {}
+matrixOutput = runMatrix()
+check(matrixOutput:find("[ERROR][INVALID_MACRO_ICON]", 1, true) ~= nil, "matrix reports invalid macro icon")
+targetMacro.icon = originalIcon
+
+local originalBody = targetMacro.body
+paladin.slots[#paladin.slots + 1] = {
+    key = "TEST_DUPLICATE",
+    macro = {
+        name = targetMacro.name,
+        body = (originalBody or "") .. "\n# test collision",
+        scope = "character",
+    },
+}
+matrixOutput = runMatrix()
+check(matrixOutput:find("[ERROR][MACRO_COLLISION]", 1, true) ~= nil,
+    "matrix reports conflicting same-class macro bodies")
+paladin.slots[#paladin.slots] = nil
+
+local specKey, specDef = next(paladin.specs or {})
+if specDef then
+    local duplicateSpecKey = "FAM_TEST_SPEC_KEY"
+    local originalSpecSlotCount = #specDef.slots
+    specDef.slots[#specDef.slots + 1] = {
+        key = duplicateSpecKey,
+        macro = { name = "FAM_TEST_LOSER", body = "#showtooltip Earlier", scope = "character" },
+    }
+    specDef.slots[#specDef.slots + 1] = {
+        key = duplicateSpecKey,
+        macro = { name = "FAM_TEST_WINNER", body = "#showtooltip Later", scope = "character" },
+    }
+    runMatrix()
+    local duplicateOverrideReported = false
+    for _, finding in ipairs(namespace.LAST_MATRIX_AUDIT.findings) do
+        if finding.severity == "ERROR"
+            and finding.code == "SPEC_OVERRIDE_COLLISION:" .. specKey
+            and finding.message:find("later macro \"FAM_TEST_WINNER\" wins over earlier macro \"FAM_TEST_LOSER\"", 1, true) then
+            duplicateOverrideReported = true
+            break
+        end
+    end
+    check(duplicateOverrideReported, "matrix explains which duplicate specialization override wins")
+
+    SlashCmdList.FOREVERALTSMACROS("spec " .. specKey)
+    messages = {}
+    SlashCmdList.FOREVERALTSMACROS("scan")
+    local duplicateWinnerCount = select(2, table.concat(messages, "\n"):gsub("FAM_TEST_WINNER", ""))
+    check(duplicateWinnerCount == 1, "duplicate unmatched spec keys produce only one active entry")
+    SlashCmdList.FOREVERALTSMACROS("spec auto")
+    for index = #specDef.slots, originalSpecSlotCount + 1, -1 do
+        specDef.slots[index] = nil
+    end
+
+    local baseSlotForOverride
+    for _, baseSlot in ipairs(paladin.slots) do
+        local alreadyOverridden = false
+        for _, override in ipairs(specDef.slots) do
+            if override.key == baseSlot.key then
+                alreadyOverridden = true
+                break
+            end
+        end
+        if not alreadyOverridden then
+            baseSlotForOverride = baseSlot
+            break
+        end
+    end
+    assert(baseSlotForOverride, "Paladin has a base slot available for override diagnostics")
+    specDef.slots[#specDef.slots + 1] = {
+        key = baseSlotForOverride.key,
+        macro = { name = "FAM_TEST_BASE_OVERRIDE", body = "#showtooltip Spec", scope = "character" },
+    }
+    runMatrix()
+    local baseOverridePrecedenceReported = false
+    for _, finding in ipairs(namespace.LAST_MATRIX_AUDIT.findings) do
+        if finding.severity == "INFO"
+            and finding.code == "SPEC_OVERRIDE:" .. specKey
+            and finding.message:find("spec entry is tried first and the base entry remains as fallback", 1, true) then
+            baseOverridePrecedenceReported = true
+            break
+        end
+    end
+    check(baseOverridePrecedenceReported, "matrix explains specialization-over-base fallback precedence")
+    specDef.slots[#specDef.slots] = nil
+
+    local roleToDuplicate
+    for _, slot in ipairs(paladin.slots) do
+        if slot.role then
+            roleToDuplicate = slot.role
+            break
+        end
+    end
+    assert(roleToDuplicate, "Paladin has a role for specialization collision test")
+
+    specDef.slots[#specDef.slots + 1] = {
+        key = "TEST_SPEC_ROLE",
+        role = roleToDuplicate,
+    }
+    matrixOutput = runMatrix()
+    check(matrixOutput:find("[ERROR][ROLE_COLLISION:" .. specKey .. "]", 1, true) ~= nil,
+        "matrix reports duplicate roles in a merged specialization")
+    specDef.slots[#specDef.slots] = nil
+
+    specDef.slots[#specDef.slots + 1] = {
+        key = "TEST_SPEC_MACRO",
+        macro = {
+            name = targetMacro.name,
+            body = (originalBody or "") .. "\n# spec collision",
+            scope = "character",
+        },
+    }
+    matrixOutput = runMatrix()
+    check(matrixOutput:find("[ERROR][MACRO_COLLISION]", 1, true) ~= nil,
+        "matrix reports conflicting base and specialization macro bodies")
+    specDef.slots[#specDef.slots] = nil
+end
+
+local originalBlueprints = namespace.CLASS_BLUEPRINTS
+local originalGeneralMacros = namespace.GENERAL_MACROS
+local originalMaxAccountMacros = MAX_ACCOUNT_MACROS
+local originalMaxCharacterMacros = MAX_CHARACTER_MACROS
+local originalGetNumMacros = GetNumMacros
+local originalGetMacroInfo = GetMacroInfo
+local originalGetMacroIndexByName = GetMacroIndexByName
+local originalCreateMacro = CreateMacro
+local originalEditMacro = EditMacro
+local originalInCombatLockdown = InCombatLockdown
+local macroStore = {}
+
+MAX_ACCOUNT_MACROS = 10
+MAX_CHARACTER_MACROS = 0
+function InCombatLockdown()
+    return false
+end
+function GetNumMacros()
+    return #macroStore, 0
+end
+function GetMacroInfo(index)
+    local macro = macroStore[index]
+    if macro then
+        return macro.name, macro.icon, macro.body
+    end
+end
+function GetMacroIndexByName(name)
+    for index, macro in ipairs(macroStore) do
+        if macro.name == name then
+            return index
+        end
+    end
+    return 0
+end
+function CreateMacro(name, icon, body)
+    macroStore[#macroStore + 1] = { name = name, icon = icon, body = body }
+    return #macroStore
+end
+function EditMacro(index, name, icon, body)
+    local macro = macroStore[index]
+    macro.name = name or macro.name
+    macro.icon = icon
+    macro.body = body
+end
+
+local function runCreateWith(entry, existingMacros, classToken, mode)
+    classToken = classToken or "PALADIN"
+    macroStore = existingMacros or {}
+    namespace.CLASS_BLUEPRINTS = { [classToken] = { slots = {}, specs = {} } }
+    namespace.GENERAL_MACROS = type(entry[1]) == "table" and entry or { entry }
+    UnitClass = function() return classToken, classToken end
+    messages = {}
+    SlashCmdList.FOREVERALTSMACROS(mode or "create")
+    return table.concat(messages, "\n")
+end
+
+ForeverAltsMacrosDB.keyOverrides.N2 = "NUMPAD1"
+matrixOutput = runCreateWith({
+    { key = "N1", name = "Plan First", body = "#showtooltip First", scope = "general" },
+    { key = "N2", name = "Plan Second", body = "#showtooltip Second", scope = "general" },
+})
+check(matrixOutput:find("Plan validation blocked: 1 physical slot collision", 1, true) ~= nil,
+    "blocking plan collision reports a validation summary")
+check(matrixOutput:find('M [N1] -> "Plan First" and M [N2] -> "Plan Second"', 1, true) ~= nil,
+    "plan collision report identifies both conflicting entries")
+check(#macroStore == 0, "plan collision aborts macro creation before mutation")
+ForeverAltsMacrosDB.keyOverrides.N2 = nil
+
+local originalCreateMacroForAPITest = CreateMacro
+CreateMacro = nil
+matrixOutput = runCreateWith({
+    key = "API_CHECK",
+    name = "API Check",
+    body = "#showtooltip Test",
+    scope = "general",
+})
+check(matrixOutput:find("Required WoW API unavailable: CreateMacro", 1, true) ~= nil
+    and #macroStore == 0,
+    "missing macro API aborts before macro creation")
+CreateMacro = originalCreateMacroForAPITest
+
+local originalGetActionInfoForAPITest = GetActionInfo
+GetActionInfo = nil
+matrixOutput = runCreateWith({
+    { key = "API_SLOT", slot = 61, name = "API Slot", body = "#showtooltip Test", scope = "general" },
+}, nil, nil, "run")
+check(matrixOutput:find("Required WoW API unavailable: GetActionInfo", 1, true) ~= nil
+    and #macroStore == 0,
+    "missing action lookup API aborts before macro or bar mutation")
+GetActionInfo = originalGetActionInfoForAPITest
+
+matrixOutput = runCreateWith({
+    { key = "FIXED_DUP", name = "Unbound First", body = "#showtooltip Unbound", scope = "general" },
+    { key = "FIXED_DUP", slot = 61, name = "Fixed First", body = "#showtooltip First", scope = "general" },
+    { key = "FIXED_DUP", slot = 62, name = "Fixed Second", body = "#showtooltip Second", scope = "general" },
+})
+check(matrixOutput:find("[PLAN_KEY_COLLISION]", 1, true) ~= nil
+    and matrixOutput:find('M [FIXED_DUP] -> "Fixed First"', 1, true) ~= nil
+    and matrixOutput:find('M [FIXED_DUP] -> "Fixed Second"', 1, true) ~= nil,
+    "symbolic-key plan collision identifies both entries and destinations")
+check(matrixOutput:find("Plan validation blocked: 1 symbolic key collision", 1, true) ~= nil
+    and #macroStore == 0,
+    "symbolic-key plan collision blocks macro creation before mutation")
+
+matrixOutput = runCreateWith({
+    key = "F1",
+    name = "BadScope",
+    body = "#showtooltip Test",
+    scope = "invalid-test-scope",
+    icon = "INV_MISC_QUESTIONMARK",
+})
+check(matrixOutput:find("invalid_scope", 1, true) ~= nil, "macro creation rejects invalid scopes")
+check(#macroStore == 0, "invalid-scope macro is not created")
+
+matrixOutput = runCreateWith({
+    key = "F1",
+    name = "BadIcon",
+    body = "#showtooltip Test",
+    scope = "general",
+    icon = {},
+})
+check(matrixOutput:find("invalid_icon", 1, true) ~= nil, "macro creation rejects invalid icons")
+check(#macroStore == 0, "invalid-icon macro is not created")
+
+matrixOutput = runCreateWith({
+    key = "F1",
+    name = "OverlongMacroName",
+    body = "#showtooltip Test",
+    scope = "general",
+    icon = "INV_MISC_QUESTIONMARK",
+})
+check(matrixOutput:find("name_too_long", 1, true) ~= nil, "macro creation rejects names over 16 characters")
+check(#macroStore == 0, "overlong-name macro is not created")
+
+matrixOutput = runCreateWith({
+    key = "F1",
+    name = "LongBody",
+    body = string.rep("x", 256),
+    scope = "general",
+    icon = "INV_MISC_QUESTIONMARK",
+})
+check(matrixOutput:find("body_too_long", 1, true) ~= nil, "macro creation rejects bodies over 255 characters")
+check(#macroStore == 0, "overlong-body macro is not created")
+
+local existingBody = "#showtooltip Existing"
+matrixOutput = runCreateWith({
+    key = "F1",
+    name = "SharedMacro",
+    body = "#showtooltip Paladin",
+    scope = "character",
+    icon = "INV_MISC_QUESTIONMARK",
+})
+local paladinClassMacroBody = macroStore[1] and macroStore[1].body
+check(#macroStore == 1 and macroStore[1].name == "PAL_SharedMacro",
+    "first class gets a class-owned overflow macro")
+runCreateWith({
+    key = "F1",
+    name = "SharedMacro",
+    body = "#showtooltip Warlock",
+    scope = "character",
+    icon = "INV_MISC_QUESTIONMARK",
+}, macroStore, "WARLOCK")
+check(#macroStore == 2 and macroStore[1].name == "PAL_SharedMacro"
+    and macroStore[1].body == paladinClassMacroBody
+    and macroStore[2].name == namespace.CLASS_PREFIXES.WARLOCK .. "SharedMacro",
+    "classes sharing a blueprint macro name keep separate overflow ownership")
+
+matrixOutput = runCreateWith({
+    key = "F1",
+    name = "SharedMacro",
+    body = "#showtooltip CurrentClass",
+    scope = "character",
+    icon = "INV_MISC_QUESTIONMARK",
+}, {
+    { name = "SharedMacro", icon = "INV_MISC_QUESTIONMARK", body = existingBody },
+})
+check(#macroStore == 2 and macroStore[1].body == existingBody,
+    "conflicting account-wide macro is preserved when a class overflow copy is created")
+check(macroStore[2].name == "PAL_SharedMacro", "class overflow macro uses its class-prefixed name")
+
+matrixOutput = runCreateWith({
+    key = "F1",
+    name = "SharedMacro",
+    body = existingBody,
+    scope = "character",
+    icon = "INV_MISC_QUESTIONMARK",
+}, {
+    { name = "SharedMacro", icon = "INV_MISC_QUESTIONMARK", body = existingBody },
+})
+check(#macroStore == 1 and macroStore[1].body == existingBody,
+    "identical account-wide macro bodies can be safely shared")
+
+MAX_ACCOUNT_MACROS = 1
+matrixOutput = runCreateWith({
+    key = "F1",
+    name = "SharedMacro",
+    body = "#showtooltip CurrentClass",
+    scope = "character",
+    icon = "INV_MISC_QUESTIONMARK",
+}, {
+    { name = "SharedMacro", icon = "INV_MISC_QUESTIONMARK", body = existingBody },
+})
+check(matrixOutput:find("tabs are full", 1, true) ~= nil, "full macro pools report skipped overflow")
+check(#macroStore == 1 and macroStore[1].body == existingBody,
+    "full account pool never overwrites a conflicting macro")
+MAX_ACCOUNT_MACROS = originalMaxAccountMacros
+
+matrixOutput = runCreateWith({
+    key = "F1",
+    name = "CustomMacro",
+    scope = "general",
+    preserveExisting = true,
+}, {
+    { name = "CustomMacro", icon = "INV_MISC_QUESTIONMARK", body = "#showtooltip Custom" },
+})
+check(#macroStore == 1 and macroStore[1].body == "#showtooltip Custom",
+    "preserveExisting macros are left unchanged")
+
+namespace.CLASS_BLUEPRINTS = originalBlueprints
+namespace.GENERAL_MACROS = originalGeneralMacros
+MAX_ACCOUNT_MACROS = originalMaxAccountMacros
+MAX_CHARACTER_MACROS = originalMaxCharacterMacros
+GetNumMacros = originalGetNumMacros
+GetMacroInfo = originalGetMacroInfo
+GetMacroIndexByName = originalGetMacroIndexByName
+CreateMacro = originalCreateMacro
+EditMacro = originalEditMacro
+InCombatLockdown = originalInCombatLockdown
+UnitClass = originalUnitClass
+
+print(string.format("ForeverBarForge tests passed: %d checks", passed))
