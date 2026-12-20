@@ -333,6 +333,7 @@ ns.CLASS_BLUEPRINTS = {
             -- X is free (Alt+N9 on Freedom MO self-casts; keeps Paladin at 18/18 char macros)
             Slot("HEAL_FAST",   { macro = HelpMO("Flash Light MO", "Flash of Light") }),
             Slot("HEAL_BIG",    { macro = HelpMO("Holy Light MO", "Holy Light") }),
+            Slot("HEAL_GROUP",  { spells = { "Blessing of Sanctuary" }, offrole = true }),
             Slot("EMERGENCY",   { macro = HelpMO("Lay on Hands", "Lay on Hands", "/stopcasting") }),
             Slot("RES",         { macro = RezMO("Redemption", "Redemption", { legacyNames = { "Redemption MO" } }) }),
 
@@ -340,7 +341,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("SV", { spells = { "Divine Intervention" }, offrole = true }),
             Slot("S1", { spells = { "Seal of Light" } }),
             Slot("S2", { spells = { "Seal of Fury" } }),
-            Slot("S3", { spells = { "Blessing of Sanctuary" } }),
+            Slot("S3", { spells = { "Seal of Justice" } }),
             Slot("F5", { spells = { "Blessing of Kings" } }),
             Slot("F6", { spells = { "Blessing of Might" } }),
             Slot("F7", { spells = { "Blessing of Wisdom" } }),
@@ -353,7 +354,7 @@ ns.CLASS_BLUEPRINTS = {
                     Slot("FILLER",   { macro = DualMO("Holy Shock MO", "Holy Shock"), spells = { "Consecration" } }),
                     Slot("TERTIARY", { spells = { "Divine Favor" } }),
                     Slot("AOE",      { spells = { "Oath of Light", "Light's Vigil" }, offrole = true }),
-                    Slot("S3",       { spells = { "Blessing of Light" } }),
+                    Slot("HEAL_GROUP", { spells = { "Blessing of Light" }, offrole = true }),
                 },
             },
             PROTECTION = {
@@ -793,7 +794,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("INTERRUPT",  { macro = HarmMO("Silence MO", "Silence", "/stopcasting") }),
             Slot("CC2",        { macro = FocusHarmMO("Shackle MO", "Shackle Undead") }),
             -- Mouse N4-N6: Dispel / Racials / External
-            Slot("DISPEL",     { macro = DualMO("Dispel Magic MO", "Dispel Magic", "/stopcasting") }),
+            Slot("DISPEL",     { macro = MakeMacro("Dispel Magic MO", "#showtooltip\n/stopcasting\n/cast [mod:ctrl,mod:alt,@player][mod:ctrl,@mouseover,help,nodead][mod:ctrl,help,nodead][mod:ctrl,@player] Abolish Disease; [mod:alt,@player][@mouseover,exists,nodead][] Dispel Magic") }),
             Slot("RACIAL_DEF", { spells = { "Escape Artist", "Will to Survive" } }),
             Slot("RACIAL_EXT", { macro = MakeMacro("Power Infuse MO", "#showtooltip Power Infusion\n/cast [mod:alt,@player][@mouseover,help,nodead][@focus,help,nodead][help,nodead][@player] Power Infusion") }),
             -- Mouse N7-N9: Oh-Shit Panic / PW:Shield / Fear Ward
@@ -859,7 +860,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("INTERRUPT",  { macro = HarmMO("Earth Shock R1", "Earth Shock(Rank 1)", "/stopcasting") }),
             Slot("CC2",        { macro = HarmMO("Frost Shock MO", "Frost Shock") }),
             -- Mouse N4-N6: Dispel / Racials / Burst
-            Slot("DISPEL",     { macro = MakeMacro("Cure Purge MO", "#showtooltip\n/stopcasting\n/cast [mod:alt,@player][@mouseover,help,nodead][help,nodead] Cure Poison; [@mouseover,harm,nodead][harm,nodead] Purge; [@player] Cure Poison") }),
+            Slot("DISPEL",     { macro = MakeMacro("Cure Purge MO", "#showtooltip\n/stopcasting\n/cast [mod:ctrl,@mouseover,help,nodead][mod:ctrl,help,nodead][mod:ctrl,@player] Cure Disease; [mod:alt,@player][@mouseover,help,nodead][help,nodead] Cure Poison; [@mouseover,harm,nodead][harm,nodead] Purge; [@player] Cure Poison") }),
             Slot("RACIAL_DEF", { spells = { "Stoneform" } }),
             Slot("RACIAL_EXT", { spells = { "Heroism", "Bloodlust" } }),
             -- Mouse N7-N9: Oh-Shit Def / Grounding / Tremor

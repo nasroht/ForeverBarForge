@@ -1192,7 +1192,8 @@ local function CompileMacroBodyForCharacter(entry, classToken, learnedSpells, sc
     local adapted = false
     local working = body
 
-    -- Druid dynamic form remapping via live GetShapeshiftFormInfo indices + Cure Poison fallback.
+    -- Druid dynamic form remapping via live GetShapeshiftFormInfo indices + leveling dispel fallbacks
+    -- (Druid Abolish -> Cure Poison, Paladin Cleanse -> Purify, Priest Abolish -> Cure Disease).
     if classToken == "DRUID" then
         if druidForms then
             local bearIdx = druidForms.bear or 1
@@ -1212,6 +1213,21 @@ local function CompileMacroBodyForCharacter(entry, classToken, learnedSpells, sc
         end
         if working:find("Abolish Poison", 1, true) and not learnedSpells["abolish poison"] and learnedSpells["cure poison"] then
             working = working:gsub("Abolish Poison", "Cure Poison")
+            adapted = true
+        end
+    elseif classToken == "PALADIN" then
+        if working:find("Cleanse", 1, true) and not learnedSpells["cleanse"] and learnedSpells["purify"] then
+            working = working:gsub("Cleanse", "Purify")
+            adapted = true
+        end
+    elseif classToken == "PRIEST" then
+        if working:find("Abolish Disease", 1, true) and not learnedSpells["abolish disease"] and learnedSpells["cure disease"] then
+            working = working:gsub("Abolish Disease", "Cure Disease")
+            adapted = true
+        end
+        if working:find("Dispel Magic", 1, true) and not learnedSpells["dispel magic"]
+            and (learnedSpells["abolish disease"] or learnedSpells["cure disease"]) then
+            working = working:gsub("mod:ctrl,", "")
             adapted = true
         end
     end

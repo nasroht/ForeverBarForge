@@ -124,6 +124,18 @@ check(macroBodyContains("Wand Shoot", "[equipped:Wands] !Shoot")
         "Paladin S| holds situational Exorcism")
     check(firstSpell(findSlot(bps.PALADIN, "SV")) == "Divine Intervention",
         "Paladin SV holds Divine Intervention")
+    check(firstSpell(findSlot(bps.PALADIN, "S3")) == "Seal of Justice",
+        "Paladin S3 holds Seal of Justice")
+    check(firstSpell(findSlot(bps.PALADIN, "SG")) == "Blessing of Sanctuary",
+        "Paladin SG holds Blessing of Sanctuary")
+    local holySGSlot
+    for _, slot in ipairs(bps.PALADIN.specs.HOLY.slots) do
+        if slot.key == "SG" then holySGSlot = slot end
+    end
+    check(firstSpell(holySGSlot) == "Blessing of Light" and holySGSlot.role == "HEAL_GROUP",
+        "Paladin Holy overrides SG (HEAL_GROUP) with Blessing of Light")
+    local cleanseSlot = findSlot(bps.PALADIN, "N4")
+    check(macroName(cleanseSlot) == "Cleanse MO", "Paladin N4 holds Cleanse MO")
     local protQSlot
     for _, slot in ipairs(bps.PALADIN.specs.PROTECTION.slots) do
         if slot.key == "Q" then protQSlot = slot end
@@ -284,6 +296,83 @@ for i = 3, #tocFiles do
     loadAddonFile(tocFiles[i], "ForeverAltsMacros", namespace)
 end
 addonEventFrame.scripts.OnEvent(addonEventFrame, "ADDON_LOADED", "ForeverAltsMacros")
+
+;(function()
+    local cleanseSlot
+    for _, slot in ipairs(namespace.CLASS_BLUEPRINTS.PALADIN.slots) do
+        if slot.key == "N4" then cleanseSlot = slot end
+    end
+    local cleanseAdapted, cleanseWasAdapted = namespace.Internal.CompileMacroBodyForCharacter(
+        cleanseSlot.macro, "PALADIN", { ["purify"] = true }, true)
+    check(cleanseWasAdapted == true
+        and cleanseAdapted:find("#showtooltip Purify", 1, true) ~= nil
+        and cleanseAdapted:find("Purify", 1, true) ~= nil
+        and cleanseAdapted:find("Cleanse", 1, true) == nil,
+        "Paladin Cleanse MO falls back to Purify when only Purify is learned")
+    local cleanseLearned, cleanseLearnedAdapted = namespace.Internal.CompileMacroBodyForCharacter(
+        cleanseSlot.macro, "PALADIN", { ["purify"] = true, ["cleanse"] = true }, true)
+    check(cleanseLearnedAdapted == false
+        and cleanseLearned:find("Cleanse", 1, true) ~= nil,
+        "Paladin Cleanse MO stays Cleanse once Cleanse is learned")
+
+    local priestDispelSlot
+    for _, slot in ipairs(namespace.CLASS_BLUEPRINTS.PRIEST.slots) do
+        if slot.key == "N4" then priestDispelSlot = slot end
+    end
+    check(priestDispelSlot and priestDispelSlot.macro.name == "Dispel Magic MO"
+        and #priestDispelSlot.macro.body <= 255
+        and priestDispelSlot.macro.body:find("Abolish Disease", 1, true) ~= nil
+        and priestDispelSlot.macro.body:find("Dispel Magic", 1, true) ~= nil,
+        "Priest N4 holds Dispel Magic MO with Abolish Disease <= 255 chars")
+    local prOnlyCure, prOnlyCureAdapted = namespace.Internal.CompileMacroBodyForCharacter(
+        priestDispelSlot.macro, "PRIEST", { ["cure disease"] = true }, true)
+    check(prOnlyCureAdapted == true
+        and prOnlyCure:find("Cure Disease", 1, true) ~= nil
+        and prOnlyCure:find("Dispel Magic", 1, true) == nil
+        and prOnlyCure:find("Abolish Disease", 1, true) == nil
+        and prOnlyCure:find("mod:ctrl", 1, true) == nil,
+        "Priest Dispel Magic MO drops mod:ctrl and falls back to Cure Disease when only Cure Disease is learned")
+    local prCureAndDispel, prCureAndDispelAdapted = namespace.Internal.CompileMacroBodyForCharacter(
+        priestDispelSlot.macro, "PRIEST", { ["cure disease"] = true, ["dispel magic"] = true }, true)
+    check(prCureAndDispelAdapted == true
+        and prCureAndDispel:find("mod:ctrl", 1, true) ~= nil
+        and prCureAndDispel:find("Cure Disease", 1, true) ~= nil
+        and prCureAndDispel:find("Dispel Magic", 1, true) ~= nil
+        and prCureAndDispel:find("Abolish Disease", 1, true) == nil,
+        "Priest Dispel Magic MO uses Ctrl for Cure Disease when Dispel Magic is also learned")
+    local prAbolishAndDispel, prAbolishAndDispelAdapted = namespace.Internal.CompileMacroBodyForCharacter(
+        priestDispelSlot.macro, "PRIEST", { ["abolish disease"] = true, ["dispel magic"] = true }, true)
+    check(prAbolishAndDispelAdapted == false
+        and prAbolishAndDispel:find("Abolish Disease", 1, true) ~= nil
+        and prAbolishAndDispel:find("Dispel Magic", 1, true) ~= nil,
+        "Priest Dispel Magic MO stays Abolish Disease once learned")
+
+    local shamanDispelSlot
+    for _, slot in ipairs(namespace.CLASS_BLUEPRINTS.SHAMAN.slots) do
+        if slot.key == "N4" then shamanDispelSlot = slot end
+    end
+    check(shamanDispelSlot and shamanDispelSlot.macro.name == "Cure Purge MO"
+        and #shamanDispelSlot.macro.body <= 255
+        and shamanDispelSlot.macro.body:find("Cure Disease", 1, true) ~= nil
+        and shamanDispelSlot.macro.body:find("Cure Poison", 1, true) ~= nil
+        and shamanDispelSlot.macro.body:find("Purge", 1, true) ~= nil,
+        "Shaman N4 holds Cure Purge MO with Cure Disease <= 255 chars")
+    local shNoDisease, shNoDiseaseAdapted = namespace.Internal.CompileMacroBodyForCharacter(
+        shamanDispelSlot.macro, "SHAMAN", { ["purge"] = true, ["cure poison"] = true }, true)
+    check(shNoDiseaseAdapted == true
+        and shNoDisease:find("Cure Disease", 1, true) == nil
+        and shNoDisease:find("Cure Poison", 1, true) ~= nil
+        and shNoDisease:find("Purge", 1, true) ~= nil,
+        "Shaman Cure Purge MO prunes Cure Disease until learned")
+    local shAllThree, shAllThreeAdapted = namespace.Internal.CompileMacroBodyForCharacter(
+        shamanDispelSlot.macro, "SHAMAN", { ["purge"] = true, ["cure poison"] = true, ["cure disease"] = true }, true)
+    check(shAllThreeAdapted == false
+        and #shAllThree <= 255
+        and shAllThree:find("Cure Disease", 1, true) ~= nil
+        and shAllThree:find("Cure Poison", 1, true) ~= nil
+        and shAllThree:find("Purge", 1, true) ~= nil,
+        "Shaman Cure Purge MO keeps all three spells <= 255 chars when learned")
+end)()
 
 local originalCCVar, originalGetCVar, originalSetCVar = C_CVar, GetCVar, SetCVar
 local modernWrites, legacyWrites = {}, {}
