@@ -322,23 +322,22 @@ ns.CLASS_BLUEPRINTS = {
             Slot("SECONDARY",   { macro = AttackCast("Judgement", "Judgement") }),
             Slot("TERTIARY",    { macro = MakeMacro("Holy Strike", "#showtooltip Holy Strike\n/startattack\n/cast Judgement\n/cast Holy Strike") }),
             Slot("RANGED_UTIL", { spells = { "Seal of the Crusader" }, offrole = true }),
-            Slot("AOE",         { macro = AttackCast("Seal Command", "Seal of Command"), offrole = true }),
-            Slot("INSTANT",     { spells = { "Exorcism" } }),
+            Slot("INSTANT",     { macro = AttackCast("Seal Command", "Seal of Command"), offrole = true }),
             Slot("OFF_CD",      { macro = AttackCast("Seal Right", "Seal of Righteousness"), offrole = true }),
             Slot("ROT_EXTRA",   { spells = { "Seal of Wisdom" } }),
             Slot("GAP_AOE",     { macro = HarmMO("HoW MO", "Hammer of Wrath") }),
             Slot("DOT_SLOW",    { macro = MakeMacro("Consecrate R1", "#showtooltip Consecration(Rank 1)\n/cast Consecration(Rank 1)") }),
             Slot("CLASS_UTIL",  { spells = { "Righteous Fury" } }),
             Slot("TAUNT_STLTH", { macro = HarmMO("Judgement MO", "Judgement") }),
-            -- S| is free (Turn Undead moved to N3)
+            Slot("PULL_UTIL",   { spells = { "Exorcism" } }),
             -- X is free (Alt+N9 on Freedom MO self-casts; keeps Paladin at 18/18 char macros)
             Slot("HEAL_FAST",   { macro = HelpMO("Flash Light MO", "Flash of Light") }),
             Slot("HEAL_BIG",    { macro = HelpMO("Holy Light MO", "Holy Light") }),
-            Slot("HEAL_GROUP",  { spells = { "Divine Intervention" }, offrole = true }),
             Slot("EMERGENCY",   { macro = HelpMO("Lay on Hands", "Lay on Hands", "/stopcasting") }),
             Slot("RES",         { macro = RezMO("Redemption", "Redemption", { legacyNames = { "Redemption MO" } }) }),
 
             -- Extra Bar Slots
+            Slot("SV", { spells = { "Divine Intervention" }, offrole = true }),
             Slot("S1", { spells = { "Seal of Light" } }),
             Slot("S2", { spells = { "Seal of Fury" } }),
             Slot("S3", { spells = { "Blessing of Sanctuary" } }),
@@ -361,7 +360,7 @@ ns.CLASS_BLUEPRINTS = {
                 detectSpells = { "Holy Shield", "Templar's Bulwark" },
                 slots = {
                     Slot("RANGED_UTIL", { spells = { "Holy Shield" }, offrole = true }),
-                    Slot("AOE",         { macro = AttackCast("Seal of Fury", "Seal of Fury"), offrole = true }),
+                    Slot("INSTANT",     { macro = AttackCast("Seal of Fury", "Seal of Fury"), offrole = true }),
                     Slot("OFF_CD",      { spells = { "Templar's Bulwark" }, offrole = true }),
                     Slot("S2",          { spells = { "Seal of the Crusader" } }),
                 },
@@ -390,7 +389,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("SECONDARY",   { macro = MakeMacro("Garrote Evis", "#showtooltip\n/startattack [nostealth]\n/cast [stealth] Garrote; Eviscerate") }),
             Slot("TERTIARY",    { macro = MakeMacro("CS Backstab", "#showtooltip\n/cast [stealth] Cheap Shot; Backstab") }),
             Slot("RANGED_UTIL", { spells = { "Throw", "Shoot" } }),
-            Slot("AOE",         { spells = { "Slice and Dice" }, offrole = true }),
+            -- SQ is free (Slice and Dice promoted to G)
             Slot("INSTANT",     { spells = { "Mutilate", "Hemorrhage", "Ghostly Strike", "Shiv" } }),
             Slot("OFF_CD",      { spells = { "Adrenaline Rush" } }),
             Slot("ROT_EXTRA",   { spells = { "Blade Flurry" } }),
@@ -401,11 +400,12 @@ ns.CLASS_BLUEPRINTS = {
             Slot("PULL_UTIL",   { macro = MakeMacro("Sap Spam", "#showtooltip Sap\n/cleartarget\n/targetenemy\n/cast Sap") }),
             Slot("MOBILITY",    { spells = { "Sprint" } }),
             Slot("HEAL_FAST",   { spells = { "Crimson Vial" }, offrole = true }),
-            Slot("HEAL_BIG",    { spells = { "Feint" }, offrole = true }),
+            Slot("HEAL_BIG",    { spells = { "Slice and Dice" }, offrole = true }),
             Slot("HEAL_GROUP",  { spells = { "Cold Blood" }, offrole = true }),
             Slot("EMERGENCY",   { macro = MakeMacro("Vanish", "#showtooltip Vanish\n/stopattack\n/cast Vanish") }),
 
             -- Extra Bar Slots
+            Slot("SV", { spells = { "Feint" }, offrole = true }),
             Slot("S1", { spells = { "Riposte" } }),
             Slot("S2", { spells = { "Expose Armor" } }),
             Slot("S3", { macro = MakeMacro("PickPocket CS", "#showtooltip Cheap Shot\n/cast Pick Pocket\n/cast Cheap Shot") }),
@@ -450,7 +450,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("RACIAL_EXT", { spells = { "Eureka!" } }),
             -- Mouse N7-N9: Oh-Shit Immunity / Shields
             Slot("DEF_PANIC",  { macro = ToggleAura("Ice Block", "Ice Block") }),
-            Slot("DEF_SHIELD", { spells = { "Ice Barrier", "Mana Shield" } }),
+            Slot("DEF_SHIELD", { spells = { "Ice Barrier" } }),
             Slot("DEF_UTIL",   { spells = { "Fire Ward", "Frost Ward" } }),
 
             -- Keyboard (Wand standardized on 4)
@@ -465,15 +465,16 @@ ns.CLASS_BLUEPRINTS = {
             Slot("GAP_AOE",     { macro = CursorCast("Blizzard Cursor", "Blizzard") }),
             Slot("DOT_SLOW",    { macro = HarmMO("Frostbolt R1", "Frostbolt(Rank 1)") }),
             Slot("CLASS_UTIL",  { spells = { "Slow Fall" } }),
-            Slot("TAUNT_STLTH", { spells = { "Detect Magic" }, offrole = true }),
-            Slot("PULL_UTIL",   { spells = { "Dampen Magic", "Amplify Magic" } }),
+            -- | is free (Detect Magic moved into S| fallback)
+            Slot("PULL_UTIL",   { spells = { "Dampen Magic", "Amplify Magic", "Detect Magic" } }),
             Slot("MOBILITY",    { macro = MakeMacro("Blink", "#showtooltip Blink\n/stopcasting\n/cast Blink") }),
-            Slot("HEAL_FAST",   { spells = { "Conjure Food" }, offrole = true }),
+            Slot("HEAL_FAST",   { spells = { "Mana Shield" }, offrole = true }),
             Slot("HEAL_BIG",    { spells = { "Evocation" }, offrole = true }),
             Slot("HEAL_GROUP",  { spells = { "Conjure Mana Ruby", "Conjure Mana Citrine", "Conjure Mana Jade", "Conjure Mana Agate" }, offrole = true }),
             Slot("EMERGENCY",   { spells = { "Cold Snap" } }),
 
             -- Extra Bar Slots
+            Slot("SV", { spells = { "Conjure Food" }, offrole = true }),
             Slot("S1", { spells = { "Ice Armor", "Frost Armor", "Mage Armor" } }),
             Slot("S2", { spells = { "Arcane Intellect" } }),
             Slot("S3", { spells = { "Conjure Water" } }),
@@ -537,14 +538,14 @@ ns.CLASS_BLUEPRINTS = {
             Slot("TAUNT_STLTH", { macro = MakeMacro("Torment MO", "#showtooltip Torment\n/petattack [@mouseover,harm,nodead][]\n/cast [@mouseover,harm,nodead][] Torment", { requiresSpell = "Summon Voidwalker" }) }),
             Slot("PULL_UTIL",   { macro = MakeMacro("Pet Recall", "/petpassive\n/petfollow", { icon = "Ability_Hunter_BeastCall" }) }),
             Slot("MOBILITY",    { spells = { "Soulshatter" } }),
-            Slot("HEAL_FAST",   { spells = { "Health Funnel" }, offrole = true }),
+            Slot("HEAL_FAST",   { spells = { "Life Tap" }, offrole = true }),
             Slot("HEAL_BIG",    { spells = { "Drain Life" }, offrole = true }),
             Slot("HEAL_GROUP",  { spells = { "Dark Pact" }, offrole = true }),
-            Slot("EMERGENCY",   { spells = { "Create Soulstone" } }),
+            Slot("EMERGENCY",   { spells = { "Health Funnel" }, offrole = true }),
 
             -- Extra Bar Slots
             Slot("S1", { spells = { "Demon Armor", "Demon Skin" } }),
-            Slot("S2", { spells = { "Life Tap" } }),
+            Slot("S2", { spells = { "Create Soulstone" } }),
             Slot("S3", { macro = HarmMO("Drain Soul MO", "Drain Soul", "/stopcasting") }),
             Slot("F4", { spells = { "Ritual of Summoning" } }),
             Slot("F5", { spells = { "Create Healthstone" } }),
@@ -577,7 +578,7 @@ ns.CLASS_BLUEPRINTS = {
             -- Mouse N1-N3: CC / Interrupt-Stun / CC2
             Slot("CC1",        { macro = HarmMO("Roots MO", "Entangling Roots") }),
             Slot("INTERRUPT",  { macro = MakeMacro("Bash Pounce", "#showtooltip\n/cast [form:1] Bash; [form:3,stealth] Pounce") }),
-            Slot("CC2",        { spells = { "Hibernate", "Soothe Animal" } }),
+            Slot("CC2",        { spells = { "Cyclone", "Hibernate", "Soothe Animal" } }),
             -- Mouse N4-N6: Dispel / Racials
             Slot("DISPEL",     { macro = MakeMacro("Poison Curse MO", "#showtooltip\n/cast [mod:ctrl,mod:alt,@player][mod:ctrl,@mouseover,help,nodead][mod:ctrl,help,nodead][mod:ctrl,@player] Remove Curse; [mod:alt,@player][@mouseover,help,nodead][help,nodead][@player] Abolish Poison") }),
             Slot("RACIAL_DEF", { spells = { "Shadowmeld", "Skysight" } }),
@@ -591,14 +592,14 @@ ns.CLASS_BLUEPRINTS = {
             Slot("FILLER",      { macro = MakeMacro("Druid Filler", "#showtooltip\n/startattack [form:1/3]\n/cast [form:1] Maul; [form:3] Claw; Wrath") }),
             Slot("SECONDARY",   { macro = MakeMacro("Lac Shred Star", "#showtooltip\n/startattack [form:1/3]\n/cast [form:1] Lacerate; [form:3] Shred; Starfire") }),
             Slot("TERTIARY",    { macro = MakeMacro("Swipe Rake MF", "#showtooltip\n/startattack [form:1/3]\n/cast [form:1] Swipe; [form:3,mod:ctrl] Ferocious Bite; [form:3] Rake; Moonfire") }),
-            Slot("RANGED_UTIL", { spells = { "Omen of Clarity" }, offrole = true }),
+            -- 4 is free (Omen of Clarity moved to SX, replacing redundant Aquatic Form)
             Slot("AOE",         { spells = { "Hurricane", "Swipe" } }),
             Slot("INSTANT",     { macro = MakeMacro("Faerie Fire MO", "#showtooltip\n/cast [form:1/3,@mouseover,harm,nodead][form:1/3] Faerie Fire (Feral); [@mouseover,harm,nodead][] Faerie Fire") }),
             Slot("OFF_CD",      { spells = { "Tiger's Fury", "Enrage" } }),
             Slot("ROT_EXTRA",   { spells = { "Demoralizing Roar" } }),
             Slot("GAP_AOE",     { spells = { "Feral Charge", "Starfire" } }),
             Slot("DOT_SLOW",    { macro = HarmMO("Moonfire MO", "Moonfire") }),
-            Slot("CLASS_UTIL",  { spells = { "Aquatic Form" } }),
+            Slot("CLASS_UTIL",  { spells = { "Omen of Clarity" } }),
             Slot("TAUNT_STLTH", { macro = MakeMacro("Growl Prowl", "#showtooltip\n/cast [form:1,@mouseover,harm,nodead][form:1] Growl; [noform:3] Cat Form; Prowl") }),
             Slot("PULL_UTIL",   { spells = { "Challenging Roar" } }),
             Slot("MOBILITY",    { macro = MakeMacro("Dash Travel", "#showtooltip\n/cast [form:3] Dash; [swimming] Aquatic Form; Travel Form") }),
@@ -634,7 +635,7 @@ ns.CLASS_BLUEPRINTS = {
                     Slot("FILLER",      { spells = { "Wrath" } }),
                     Slot("SECONDARY",   { spells = { "Starfire" } }),
                     Slot("TERTIARY",    { macro = HarmMO("Insect Swarm MO", "Insect Swarm") }),
-                    Slot("RANGED_UTIL", { spells = { "Typhoon", "Omen of Clarity" }, offrole = true }),
+                    Slot("RANGED_UTIL", { spells = { "Typhoon" }, offrole = true }),
                     Slot("GAP_AOE",     { spells = { "Starfall", "Force of Nature" } }),
                     Slot("S1",          { spells = { "Moonkin Form", "Dire Bear Form", "Bear Form" } }),
                 },
@@ -658,7 +659,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("DEF_SHIELD", { spells = { "Last Stand" } }),
             Slot("DEF_UTIL",   { macro = StanceHelpMO("Intervene MO", 2, "Defensive Stance", "Intervene") }),
 
-            -- Keyboard (SX freed: Battle Shout lives on SG only)
+            -- Keyboard (Bloodrage promoted from F5 to SX; Battle Shout lives on SG)
             Slot("FILLER",      { macro = AttackCast("Sunder Armor", "Sunder Armor") }),
             Slot("SECONDARY",   { macro = AttackCast("Heroic Strike", "Heroic Strike") }),
             Slot("TERTIARY",    { spells = { "Revenge", "Overpower" } }),
@@ -669,6 +670,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("ROT_EXTRA",   { spells = { "Demoralizing Shout" } }),
             Slot("GAP_AOE",     { macro = StanceCast("Charge", 1, "Battle Stance", "Charge", true) }),
             Slot("DOT_SLOW",    { macro = StanceCast("Intercept", 3, "Berserker Stance", "Intercept", true) }),
+            Slot("CLASS_UTIL",  { spells = { "Bloodrage" } }),
             Slot("TAUNT_STLTH", { macro = StanceHarmMO("Taunt MO", 2, "Defensive Stance", "Taunt") }),
             Slot("PULL_UTIL",   { macro = StanceHarmMO("Mocking Blow MO", 1, "Battle Stance", "Mocking Blow") }),
             Slot("MOBILITY",    { spells = { "Piercing Howl" } }),
@@ -683,7 +685,6 @@ ns.CLASS_BLUEPRINTS = {
             Slot("S3", { spells = { "Berserker Stance" } }),
             Slot("F2", { macro = MakeMacro("Rage Potion", "#showtooltip\n/use Mighty Rage Potion\n/use Great Rage Potion\n/use Rage Potion") }),
             Slot("F4", { spells = { "Shoot", "Throw" } }),
-            Slot("F5", { spells = { "Bloodrage" } }),
             Slot("F6", { spells = { "Recklessness", "Retaliation" } }),
             Slot("F7", { spells = { "Find Minerals" } }),
             Slot("F8", { spells = { "Find Herbs" } }),
@@ -743,18 +744,18 @@ ns.CLASS_BLUEPRINTS = {
             Slot("TAUNT_STLTH", { macro = HarmMO("Distracting MO", "Distracting Shot") }),
             Slot("PULL_UTIL",   { macro = MakeMacro("Pet Recall", "/petpassive\n/petfollow", { icon = "Ability_Hunter_BeastCall" }) }),
             Slot("MOBILITY",    { spells = { "Aspect of the Cheetah" } }),
-            Slot("HEAL_FAST",   { spells = { "Feed Pet" }, offrole = true }),
+            Slot("HEAL_FAST",   { spells = { "Frost Trap" }, offrole = true }),
             Slot("HEAL_BIG",    { macro = MakeMacro("Pet Care", "#showtooltip\n/cast [nopet] Call Pet; [@pet,dead] Revive Pet; Mend Pet"), offrole = true }),
-            Slot("HEAL_GROUP",  { spells = { "Dismiss Pet", "Eyes of the Beast" }, offrole = true }),
             Slot("EMERGENCY",   { macro = MakeMacro("Feign Death", "#showtooltip Feign Death\n/stopcasting\n/stopattack\n/petpassive\n/petfollow\n/cast Feign Death") }),
 
             -- Extra Bar Slots
+            Slot("SV", { spells = { "Feed Pet" }, offrole = true }),
             Slot("S1", { spells = { "Aspect of the Hawk" } }),
             Slot("S2", { spells = { "Aspect of the Pack" } }),
             Slot("S3", { spells = { "Track Beasts", "Track Humanoids" } }),
             Slot("F4", { spells = { "Eagle Eye" } }),
             Slot("F5", { spells = { "Tame Beast" } }),
-            Slot("F6", { spells = { "Frost Trap" } }),
+            Slot("F6", { spells = { "Dismiss Pet", "Eyes of the Beast" } }),
             Slot("F7", { spells = { "Track Hidden", "Find Minerals" } }),
             Slot("F8", { spells = { "Find Herbs" } }),
         },
@@ -788,9 +789,9 @@ ns.CLASS_BLUEPRINTS = {
         altName = "Naslumen Sanct",
         slots = {
             -- Mouse N1-N3: CC / Interrupt / Fear
-            Slot("CC1",        { macro = FocusHarmMO("Shackle MO", "Shackle Undead") }),
+            Slot("CC1",        { spells = { "Psychic Scream" } }),
             Slot("INTERRUPT",  { macro = HarmMO("Silence MO", "Silence", "/stopcasting") }),
-            Slot("CC2",        { spells = { "Psychic Scream" } }),
+            Slot("CC2",        { macro = FocusHarmMO("Shackle MO", "Shackle Undead") }),
             -- Mouse N4-N6: Dispel / Racials / External
             Slot("DISPEL",     { macro = DualMO("Dispel Magic MO", "Dispel Magic", "/stopcasting") }),
             Slot("RACIAL_DEF", { spells = { "Escape Artist", "Will to Survive" } }),
@@ -807,10 +808,10 @@ ns.CLASS_BLUEPRINTS = {
             Slot("RANGED_UTIL", { macro = WandShoot() }),
             Slot("AOE",         { spells = { "Holy Nova", "Prayer of Healing" } }),
             Slot("INSTANT",     { macro = HarmMO("SW Death MO", "Shadow Word: Death", "/stopcasting") }),
-            Slot("OFF_CD",      { spells = { "Devouring Plague" } }),
+            Slot("OFF_CD",      { macro = HarmMO("SW Pain MO", "Shadow Word: Pain"), offrole = true }),
             Slot("ROT_EXTRA",   { macro = HelpMO("PoM MO", "Prayer of Mending") }),
             Slot("GAP_AOE",     { spells = { "Mind Sear", "Mass Dispel" } }),
-            Slot("DOT_SLOW",    { macro = HarmMO("SW Pain MO", "Shadow Word: Pain") }),
+            Slot("DOT_SLOW",    { spells = { "Devouring Plague" } }),
             Slot("CLASS_UTIL",  { macro = MakeMacro("Levitate MO", "#showtooltip Levitate\n/dismount [mounted]\n/cast [@mouseover,help,nodead][@player] Levitate", { legacyNames = { "Levitate Toggle" } }) }),
             Slot("TAUNT_STLTH", { spells = { "Fade" } }),
             Slot("PULL_UTIL",   { spells = { "Mind Soothe" } }),
@@ -878,8 +879,8 @@ ns.CLASS_BLUEPRINTS = {
             Slot("GAP_AOE",     { spells = { "Magma Totem", "Searing Totem" } }),
             Slot("DOT_SLOW",    { spells = { "Call of the Elements" }, offrole = true }),
             Slot("CLASS_UTIL",  { spells = { "Water Walking" } }),
-            Slot("TAUNT_STLTH", { spells = { "Rockbiter Weapon" } }),
-            Slot("PULL_UTIL",   { spells = { "Stoneclaw Totem" } }),
+            Slot("TAUNT_STLTH", { spells = { "Stoneclaw Totem" } }),
+            -- S| is free (Rockbiter Weapon moved to S2 fallback)
             Slot("MOBILITY",    { macro = MakeMacro("Ghost Wolf", "#showtooltip Ghost Wolf\n/cast [noform] Ghost Wolf") }),
             Slot("HEAL_FAST",   { macro = HelpMO("Lesser HW MO", "Lesser Healing Wave") }),
             Slot("HEAL_BIG",    { macro = HelpMO("Healing Wave MO", "Healing Wave") }),
@@ -890,7 +891,7 @@ ns.CLASS_BLUEPRINTS = {
             -- Extra Bar Slots
             Slot("SV", { spells = { "Totemic Recall" }, offrole = true }),
             Slot("S1", { spells = { "Water Shield", "Lightning Shield" } }),
-            Slot("S2", { spells = { "Windfury Weapon", "Flametongue Weapon" } }),
+            Slot("S2", { spells = { "Windfury Weapon", "Flametongue Weapon", "Rockbiter Weapon" } }),
             Slot("S3", { spells = { "Strength of Earth Totem" } }),
             Slot("F5", { spells = { "Windfury Totem", "Grace of Air Totem" } }),
             Slot("F6", { spells = { "Poison Cleansing Totem" } }),

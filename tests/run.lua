@@ -103,6 +103,81 @@ check(macroBodyContains("Wand Shoot", "[equipped:Wands] !Shoot")
     and macroBodyContains("Wand Shoot", "[noequipped:Wands]"),
     "wand macros preserve equipped and unequipped fallbacks")
 
+;(function()
+    local function findSlot(bp, key)
+        for _, slot in ipairs(bp.slots) do
+            if slot.key == key then return slot end
+        end
+    end
+    local function firstSpell(slot)
+        return slot and slot.spells and slot.spells[1] or nil
+    end
+    local function macroName(slot)
+        return slot and slot.macro and slot.macro.name or nil
+    end
+
+    local bps = namespace.CLASS_BLUEPRINTS
+    -- Paladin
+    check(macroName(findSlot(bps.PALADIN, "Q")) == "Seal Command",
+        "Paladin Q holds Seal Command (not Exorcism)")
+    check(firstSpell(findSlot(bps.PALADIN, "S|")) == "Exorcism",
+        "Paladin S| holds situational Exorcism")
+    check(firstSpell(findSlot(bps.PALADIN, "SV")) == "Divine Intervention",
+        "Paladin SV holds Divine Intervention")
+    local protQSlot
+    for _, slot in ipairs(bps.PALADIN.specs.PROTECTION.slots) do
+        if slot.key == "Q" then protQSlot = slot end
+    end
+    check(macroName(protQSlot) == "Seal of Fury",
+        "Paladin Protection overrides Q with Seal of Fury")
+
+    -- Mage
+    check(firstSpell(findSlot(bps.MAGE, "C")) == "Mana Shield", "Mage C holds Mana Shield")
+    check(firstSpell(findSlot(bps.MAGE, "SV")) == "Conjure Food", "Mage SV holds Conjure Food")
+    check(findSlot(bps.MAGE, "|") == nil, "Mage | is freed (Detect Magic moved to S| fallback)")
+    check(macroName(findSlot(bps.MAGE, "X")) == "Blink", "Mage X stays Blink")
+
+    -- Warlock
+    check(firstSpell(findSlot(bps.WARLOCK, "C")) == "Life Tap", "Warlock C holds Life Tap")
+    check(firstSpell(findSlot(bps.WARLOCK, "V")) == "Health Funnel", "Warlock V holds Health Funnel")
+    check(firstSpell(findSlot(bps.WARLOCK, "S2")) == "Create Soulstone", "Warlock S2 holds Create Soulstone")
+
+    -- Druid
+    check(findSlot(bps.DRUID, "4") == nil, "Druid 4 is freed (Omen of Clarity moved to SX)")
+    check(firstSpell(findSlot(bps.DRUID, "SX")) == "Omen of Clarity", "Druid SX holds Omen of Clarity")
+    check(firstSpell(findSlot(bps.DRUID, "N3")) == "Cyclone", "Druid N3 leads with Cyclone")
+    check(macroName(findSlot(bps.DRUID, "X")) == "Dash Travel", "Druid X stays Dash Travel")
+
+    -- Hunter (strictly preserve X = Aspect of the Cheetah for Sprint/mobility!)
+    check(firstSpell(findSlot(bps.HUNTER, "X")) == "Aspect of the Cheetah",
+        "Hunter X stays Aspect of the Cheetah (mobility key)")
+    check(firstSpell(findSlot(bps.HUNTER, "C")) == "Frost Trap", "Hunter C holds Frost Trap")
+    check(firstSpell(findSlot(bps.HUNTER, "SV")) == "Feed Pet", "Hunter SV holds Feed Pet")
+    check(firstSpell(findSlot(bps.HUNTER, "F6")) == "Dismiss Pet", "Hunter F6 holds Dismiss Pet")
+
+    -- Shaman
+    check(firstSpell(findSlot(bps.SHAMAN, "|")) == "Stoneclaw Totem", "Shaman | holds Stoneclaw Totem")
+    check(findSlot(bps.SHAMAN, "S|") == nil, "Shaman S| is freed")
+    check(macroName(findSlot(bps.SHAMAN, "X")) == "Ghost Wolf", "Shaman X stays Ghost Wolf")
+
+    -- Priest
+    check(firstSpell(findSlot(bps.PRIEST, "N1")) == "Psychic Scream", "Priest N1 holds Psychic Scream")
+    check(macroName(findSlot(bps.PRIEST, "N3")) == "Shackle MO", "Priest N3 holds Shackle MO")
+    check(macroName(findSlot(bps.PRIEST, "E")) == "SW Pain MO", "Priest E holds SW Pain MO")
+    check(firstSpell(findSlot(bps.PRIEST, "SR")) == "Devouring Plague", "Priest SR holds Devouring Plague")
+
+    -- Rogue
+    check(firstSpell(findSlot(bps.ROGUE, "G")) == "Slice and Dice", "Rogue G holds Slice and Dice")
+    check(firstSpell(findSlot(bps.ROGUE, "SV")) == "Feint", "Rogue SV holds Feint")
+    check(findSlot(bps.ROGUE, "SQ") == nil, "Rogue SQ is freed")
+    check(firstSpell(findSlot(bps.ROGUE, "X")) == "Sprint", "Rogue X stays Sprint")
+
+    -- Warrior
+    check(firstSpell(findSlot(bps.WARRIOR, "SX")) == "Bloodrage", "Warrior SX holds Bloodrage")
+    check(findSlot(bps.WARRIOR, "F5") == nil, "Warrior F5 is freed")
+    check(firstSpell(findSlot(bps.WARRIOR, "X")) == "Piercing Howl", "Warrior X stays Piercing Howl")
+end)()
+
 local expectedClasses = {
     PALADIN = { "HOLY", "PROTECTION", "RETRIBUTION" },
     ROGUE = { "ASSASSINATION", "COMBAT", "SUBTLETY" },
