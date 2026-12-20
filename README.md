@@ -1,6 +1,6 @@
-# ForeverBarForge
+# ForeverAltsMacros (ForeverBarForge)
 
-ForeverBarForge builds a consistent action-bar layout across your World of Warcraft Forever characters. It maps class and specialization abilities to stable, role-based keys, so a key keeps the same purpose even when the ability changes between characters.
+ForeverAltsMacros builds a consistent action-bar layout across your World of Warcraft Forever characters. It maps class and specialization abilities to stable, role-based keys, so a key keeps the same purpose even when the ability changes between characters.
 
 For example, `N2` is the interrupt key across classes, while `N7` is reserved for a major defensive. Class and specialization blueprints determine which ability or macro fills each role.
 
@@ -19,7 +19,7 @@ For example, `N2` is the interrupt key across classes, while `N7` is reserved fo
 1. Download or clone this repository.
 2. Create `Interface\AddOns\ForeverAltsMacros` in the WoW Forever client directory. The folder name must match the addon's TOC filename.
 3. Copy the addon files from the repository root into that folder.
-4. Confirm it directly contains `ForeverAltsMacros.toc`, `ClassData.lua`, and `Core.lua`.
+4. Confirm it directly contains `ForeverAltsMacros.toc`, `ClassData.lua`, `Core.lua`, `Diagnostics.lua`, `Rollback.lua`, `ServiceAPI.lua`, and `Slash.lua`.
 5. Start the game or use `/reload`.
 6. Run `/fam scan` to review the proposed layout before applying it.
 7. Run `/fam` to create/update macros and apply the layout.
@@ -83,17 +83,22 @@ Commands can be entered as `/fam <command>` or `/loadmacros <command>`.
 ## Project layout
 
 - `ClassData.lua` — roles, macro builders, class/spec blueprints, key candidates, and action-bar mappings.
-- `Core.lua` — spell/spec detection, macro management, binding and slot resolution, loading, diagnostics, and slash commands.
+- `Core.lua` — bootstrap, `ns.API` low-level WoW wrappers, `ns.Internal` shared helpers, DB/migrations, bindings, spell/macro compiler, macro manager, ownership/snapshots, spec/profiles, and loader.
+- `Diagnostics.lua` — `/fam matrix`, `/fam bars`, `/fam reclaim`, `/fam clean`, `ns.API.ReclaimOverflow`, and help output.
+- `Rollback.lua` — safe per-character macro, action-bar, and ownership snapshot rollback.
+- `ServiceAPI.lua` — stateful `ns.API` / `ForeverAltsMacrosAPI` service boundary for companion UIs.
+- `Slash.lua` — slash command dispatcher, delayed spec-swap rebuild, and addon event frame.
 - `ForeverAltsMacros.toc` — WoW Forever addon metadata and file load order.
 
 ## Development
 
-Run the standalone blueprint and `/fam matrix` regression checks from the repository root with Lua 5.4:
+Run static analysis and the standalone Lua 5.1 regression suite from the addon directory:
 
 ```sh
-lua5.4 tests/run.lua
+luacheck . --config .luacheckrc
+lua5.1 tests/run.lua
 ```
 
-The same test command runs on pushes and pull requests through GitHub Actions. The addon has no build step. In-game verification is still necessary for spellbook behavior, macro execution, and action-bar addon compatibility.
+The same checks run on pushes and pull requests through GitHub Actions. The addon has no build step. In-game verification is still necessary for spellbook behavior, macro execution, and action-bar addon compatibility.
 
 Repository: [github.com/nasroht/ForeverBarForge](https://github.com/nasroht/ForeverBarForge)

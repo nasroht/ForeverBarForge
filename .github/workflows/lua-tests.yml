@@ -10,9 +10,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Lua
+      - name: Install Lua 5.1 and luacheck
         run: |
           sudo apt-get update
-          sudo apt-get install -y lua5.4
-      - name: Run addon tests
-        run: lua5.4 tests/run.lua
+          sudo apt-get install -y lua5.1 luarocks
+          sudo luarocks install luacheck
+      - name: Run luacheck
+        run: luacheck . --config .luacheckrc
+      - name: Run addon tests (Lua 5.1)
+        run: lua5.1 tests/run.lua

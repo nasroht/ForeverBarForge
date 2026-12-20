@@ -7,3 +7,7 @@
 
 ClassData.lua
 Core.lua
+Diagnostics.lua
+Rollback.lua
+ServiceAPI.lua
+Slash.lua

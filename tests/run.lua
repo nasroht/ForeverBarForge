@@ -13,8 +13,55 @@ local function loadAddonFile(path, addonName, namespace)
     chunk(addonName, namespace)
 end
 
+local tocFile = assert(io.open("ForeverAltsMacros.toc", "r"), "missing ForeverAltsMacros.toc")
+local tocText = tocFile:read("*a")
+tocFile:close()
+check(tocText:find("## Interface: 16001", 1, true) ~= nil, "TOC declares Interface 16001")
+check(tocText:find("## SavedVariables: ForeverAltsMacrosDB", 1, true) ~= nil,
+    "TOC declares ForeverAltsMacrosDB SavedVariables")
+local tocFiles = {}
+for line in tocText:gmatch("[^\r\n]+") do
+    local trimmed = line:match("^%s*(.-)%s*$")
+    if trimmed ~= "" and trimmed:sub(1, 1) ~= "#" then
+        tocFiles[#tocFiles + 1] = trimmed
+        local f = io.open(trimmed, "r")
+        check(f ~= nil, "TOC file exists: " .. trimmed)
+        if f then
+            local content = f:read("*a")
+            f:close()
+            check(content:find("[A-Za-z0-9._%%+-]+@gmail%.com") == nil,
+                "no personal email in " .. trimmed)
+        end
+    end
+end
+check(tocFiles[1] == "ClassData.lua" and tocFiles[2] == "Core.lua", "TOC loads ClassData.lua then Core.lua")
+for _, metaFile in ipairs({ "ForeverAltsMacros.toc", "README.md" }) do
+    local mf = io.open(metaFile, "r")
+    if mf then
+        local content = mf:read("*a")
+        mf:close()
+        check(content:find("[A-Za-z0-9._%%+-]+@gmail%.com") == nil, "no personal email in " .. metaFile)
+    end
+end
+
 local namespace = {}
 loadAddonFile("ClassData.lua", "ForeverAltsMacros", namespace)
+
+-- Verify previously untested ClassData exports
+check(type(namespace.ROLES) == "table" and next(namespace.ROLES) ~= nil, "ROLES table is non-empty")
+check(type(namespace.ROLE_ORDER) == "table" and #namespace.ROLE_ORDER > 0, "ROLE_ORDER list is non-empty")
+for _, roleKey in ipairs(namespace.ROLE_ORDER) do
+    check(namespace.ROLES[roleKey] ~= nil, "ROLE_ORDER entry exists in ROLES: " .. tostring(roleKey))
+end
+check(type(namespace.KEY_CANDIDATES) == "table" and next(namespace.KEY_CANDIDATES) ~= nil,
+    "KEY_CANDIDATES table is non-empty")
+check(type(namespace.BLIZZARD_MULTIBAR_MAP) == "table" and next(namespace.BLIZZARD_MULTIBAR_MAP) ~= nil,
+    "BLIZZARD_MULTIBAR_MAP table is non-empty")
+for prefix, mapping in pairs(namespace.BLIZZARD_MULTIBAR_MAP) do
+    local baseSlot = type(mapping) == "table" and mapping.base or mapping
+    check(type(baseSlot) == "number" and baseSlot >= 1 and baseSlot <= 180,
+        "BLIZZARD_MULTIBAR_MAP entry has numeric base slot: " .. tostring(prefix))
+end
 
 local function findBlueprintMacro(name)
     for _, blueprint in pairs(namespace.CLASS_BLUEPRINTS) do
@@ -158,6 +205,9 @@ function CreateFrame()
 end
 
 loadAddonFile("Core.lua", "ForeverAltsMacros", namespace)
+for i = 3, #tocFiles do
+    loadAddonFile(tocFiles[i], "ForeverAltsMacros", namespace)
+end
 addonEventFrame.scripts.OnEvent(addonEventFrame, "ADDON_LOADED", "ForeverAltsMacros")
 
 local originalCCVar, originalGetCVar, originalSetCVar = C_CVar, GetCVar, SetCVar
@@ -1394,6 +1444,102 @@ check(#reclaimGeneral == 0 and #reclaimChar == 1 and reclaimChar[1].name == "Jud
     and reclaimOutput:find("[REMOVED] PAL_Judgement", 1, true) ~= nil,
     "reclaim removes tracked General overflow duplicate when Character copy exists without quote crash")
 
+-- 5. Coverage for remaining ns.API.* methods and slash subcommands
+;(function()
+check(namespace.API.IsAvailable("GetNumMacros") == true, "API.IsAvailable returns true for mocked API")
+check(namespace.API.IsAvailable("NonExistentWoWAPI") == false, "API.IsAvailable returns false for missing API")
+
+local originalGetActionText = rawget(_G, "GetActionText")
+GetActionText = function(slot) return slot == 12 and "TestMacro" or nil end
+check(namespace.API.GetActionText(12) == "TestMacro" and namespace.API.GetActionText(13) == nil,
+    "API.GetActionText reads action slot text")
+GetActionText = originalGetActionText
+
+local barStateRes = namespace.API.GetActionBarState()
+check(type(barStateRes) == "table" and barStateRes.success ~= false,
+    "API.GetActionBarState returns structured snapshot")
+
+local setSlotOk, setSlotErr = namespace.API.SetSlotOverride("SV", 61)
+check(setSlotOk == true and setSlotErr == nil and ForeverAltsMacrosDB.slotOverrides.SV == 61,
+    "API.SetSlotOverride accepts valid static slot 61")
+local setSlotBad, setSlotBadCode = namespace.API.SetSlotOverride("SV", 80)
+check(setSlotBad == false and setSlotBadCode == "INVALID_SLOT",
+    "API.SetSlotOverride rejects bonus bar slot 80")
+
+local prevTestCCVar, prevTestGetCVar, prevTestSetCVar = C_CVar, GetCVar, SetCVar
+local cvarStore = {}
+C_CVar = {
+    GetCVar = function(name) return cvarStore[name] end,
+    SetCVar = function(name, value) cvarStore[name] = tostring(value) end,
+}
+local autoPushOff = namespace.API.SetAutoPush(false)
+check(autoPushOff == true and ForeverAltsMacrosDB.disableAutoPush == true
+    and cvarStore.autoPushSpellToActionBar == "0", "API.SetAutoPush(false) succeeds")
+local autoPushOn = namespace.API.SetAutoPush(true)
+check(autoPushOn == true and ForeverAltsMacrosDB.disableAutoPush == false
+    and cvarStore.autoPushSpellToActionBar == "1", "API.SetAutoPush(true) succeeds")
+
+local autoSwapOn = namespace.API.SetAutoSwap(true)
+check(autoSwapOn == true and ForeverAltsMacrosDB.autoApplyOnSpecSwap == true, "API.SetAutoSwap(true) succeeds")
+local autoSwapOff = namespace.API.SetAutoSwap(false)
+check(autoSwapOff == true and ForeverAltsMacrosDB.autoApplyOnSpecSwap == false, "API.SetAutoSwap(false) succeeds")
+
+local apiScanRes = namespace.API.Scan()
+check(type(apiScanRes) == "table" and type(apiScanRes.result) == "table" and apiScanRes.result.mode == "scan",
+    "API.Scan returns dry-run result without error")
+
+local reclaimApiRes = namespace.API.ReclaimOverflow()
+check(type(reclaimApiRes) == "table" and reclaimApiRes.success ~= nil,
+    "API.ReclaimOverflow returns structured result")
+
+local cleanApiRes = namespace.API.CleanUnlearned()
+check(type(cleanApiRes) == "table" and cleanApiRes.success ~= nil,
+    "API.CleanUnlearned returns structured result")
+
+-- Slash command smoke coverage for previously untested subcommands
+local prevSmokeEditMacro, prevSmokeCreateMacro = EditMacro, CreateMacro
+EditMacro = function(index, name, icon, body)
+    local target = index <= 120 and reclaimGeneral[index] or reclaimChar[index - 120]
+    if target then
+        target.name = name or target.name
+        target.icon = icon
+        target.body = body
+    end
+end
+CreateMacro = function(name, icon, body, perCharacter)
+    local pool = perCharacter and reclaimChar or reclaimGeneral
+    pool[#pool + 1] = { name = name, icon = icon, body = body }
+    return perCharacter and (120 + #pool) or #pool
+end
+local slashSmokeCommands = {
+    "protect F8",
+    "protected",
+    "unprotect F8",
+    "map | §",
+    "slot SV 61",
+    "autopush",
+    "autopush off",
+    "autopush on",
+    "autoswap on",
+    "autoswap off",
+    "adopt all",
+    "roles",
+    "inspect",
+    "check",
+    "dryrun",
+    "macros",
+    "clean",
+    "clear",
+    "reset",
+}
+for _, slashArg in ipairs(slashSmokeCommands) do
+    local okSlash, slashErr = pcall(SlashCmdList.FOREVERALTSMACROS, slashArg)
+    check(okSlash == true, "slash command '/fam " .. slashArg .. "' runs cleanly: " .. tostring(slashErr))
+end
+EditMacro, CreateMacro = prevSmokeEditMacro, prevSmokeCreateMacro
+C_CVar, GetCVar, SetCVar = prevTestCCVar, prevTestGetCVar, prevTestSetCVar
+end)()
+
 namespace.AUTOPILOT_MACROS = originalRollbackAP
 namespace.UNIVERSAL_SPELLS = originalRollbackSpells
 namespace.UNIVERSAL_ITEMS = originalRollbackItems
@@ -1418,4 +1564,4 @@ EditMacro = originalEditMacro
 InCombatLockdown = originalInCombatLockdown
 UnitClass = originalUnitClass
 
-print(string.format("ForeverBarForge tests passed: %d checks", passed))
+print(string.format("ForeverAltsMacros tests passed: %d checks", passed))
