@@ -126,14 +126,30 @@ check(macroBodyContains("Wand Shoot", "[equipped:Wands] !Shoot")
         "Paladin SV holds Divine Intervention")
     check(firstSpell(findSlot(bps.PALADIN, "S3")) == "Seal of Justice",
         "Paladin S3 holds Seal of Justice")
-    check(firstSpell(findSlot(bps.PALADIN, "SG")) == "Blessing of Sanctuary",
-        "Paladin SG holds Blessing of Sanctuary")
-    local holySGSlot
+    check(firstSpell(findSlot(bps.PALADIN, "SQ")) == "Holy Wrath",
+        "Paladin SQ holds Holy Wrath")
+    check(firstSpell(findSlot(bps.PALADIN, "SG")) == "Vindication",
+        "Paladin SG holds Vindication")
+    local holySGSlot, holySQSlot
     for _, slot in ipairs(bps.PALADIN.specs.HOLY.slots) do
         if slot.key == "SG" then holySGSlot = slot end
+        if slot.key == "SQ" then holySQSlot = slot end
     end
-    check(firstSpell(holySGSlot) == "Blessing of Light" and holySGSlot.role == "HEAL_GROUP",
-        "Paladin Holy overrides SG (HEAL_GROUP) with Blessing of Light")
+    check(firstSpell(holySGSlot) == "Light's Vigil" and holySGSlot.role == "HEAL_GROUP",
+        "Paladin Holy overrides SG (HEAL_GROUP) with Light's Vigil")
+    check(firstSpell(holySQSlot) == "Oath of Light",
+        "Paladin Holy overrides SQ (AOE) with Oath of Light")
+    local protSGSlot
+    for _, slot in ipairs(bps.PALADIN.specs.PROTECTION.slots) do
+        if slot.key == "SG" then protSGSlot = slot end
+    end
+    check(firstSpell(protSGSlot) == "Swift Judgement" and protSGSlot.role == "HEAL_GROUP",
+        "Paladin Protection overrides SG (HEAL_GROUP) with Swift Judgement")
+    for _, pair in ipairs({ { "F5", "Kings" }, { "F6", "Might" }, { "F7", "Wisdom" } }) do
+        local s = findSlot(bps.PALADIN, pair[1])
+        check(macroName(s) == pair[2] and s.macro and #s.macro.body <= 255,
+            "Paladin " .. pair[1] .. " holds " .. pair[2] .. " macro <= 255 chars")
+    end
     local cleanseSlot = findSlot(bps.PALADIN, "N4")
     check(macroName(cleanseSlot) == "Cleanse MO", "Paladin N4 holds Cleanse MO")
     local protQSlot
@@ -146,7 +162,7 @@ check(macroBodyContains("Wand Shoot", "[equipped:Wands] !Shoot")
     -- Mage
     check(firstSpell(findSlot(bps.MAGE, "C")) == "Mana Shield", "Mage C holds Mana Shield")
     check(firstSpell(findSlot(bps.MAGE, "SV")) == "Conjure Food", "Mage SV holds Conjure Food")
-    check(findSlot(bps.MAGE, "|") == nil, "Mage | is freed (Detect Magic moved to S| fallback)")
+    check(findSlot(bps.MAGE, "|") == nil, "Mage | is freed")
     check(macroName(findSlot(bps.MAGE, "X")) == "Blink", "Mage X stays Blink")
 
     -- Warlock
@@ -155,9 +171,9 @@ check(macroBodyContains("Wand Shoot", "[equipped:Wands] !Shoot")
     check(firstSpell(findSlot(bps.WARLOCK, "S2")) == "Create Soulstone", "Warlock S2 holds Create Soulstone")
 
     -- Druid
-    check(findSlot(bps.DRUID, "4") == nil, "Druid 4 is freed (Omen of Clarity moved to SX)")
+    check(macroName(findSlot(bps.DRUID, "4")) == "Primal Rip", "Druid 4 holds Primal Rip")
     check(firstSpell(findSlot(bps.DRUID, "SX")) == "Omen of Clarity", "Druid SX holds Omen of Clarity")
-    check(firstSpell(findSlot(bps.DRUID, "N3")) == "Cyclone", "Druid N3 leads with Cyclone")
+    check(firstSpell(findSlot(bps.DRUID, "N3")) == "Hibernate", "Druid N3 leads with Hibernate")
     check(macroName(findSlot(bps.DRUID, "X")) == "Dash Travel", "Druid X stays Dash Travel")
 
     -- Hunter (strictly preserve X = Aspect of the Cheetah for Sprint/mobility!)
@@ -315,6 +331,25 @@ addonEventFrame.scripts.OnEvent(addonEventFrame, "ADDON_LOADED", "ForeverAltsMac
         and cleanseLearned:find("Cleanse", 1, true) ~= nil,
         "Paladin Cleanse MO stays Cleanse once Cleanse is learned")
 
+    local kingsSlot
+    for _, slot in ipairs(namespace.CLASS_BLUEPRINTS.PALADIN.slots) do
+        if slot.key == "F5" then kingsSlot = slot end
+    end
+    local kingsOnlyReg, kingsOnlyRegAdapted = namespace.Internal.CompileMacroBodyForCharacter(
+        kingsSlot.macro, "PALADIN", { ["blessing of kings"] = true }, true)
+    check(kingsOnlyRegAdapted == true
+        and kingsOnlyReg:find("Blessing of Kings", 1, true) ~= nil
+        and kingsOnlyReg:find("Greater Blessing of Kings", 1, true) == nil
+        and kingsOnlyReg:find("btn:2", 1, true) == nil,
+        "Paladin Kings macro prunes Greater Blessing of Kings and btn:2 until learned")
+    local kingsBoth, kingsBothAdapted = namespace.Internal.CompileMacroBodyForCharacter(
+        kingsSlot.macro, "PALADIN", { ["blessing of kings"] = true, ["greater blessing of kings"] = true }, true)
+    check(kingsBothAdapted == false
+        and kingsBoth:find("btn:2", 1, true) ~= nil
+        and kingsBoth:find("Greater Blessing of Kings", 1, true) ~= nil
+        and kingsBoth:find("Blessing of Kings", 1, true) ~= nil,
+        "Paladin Kings macro keeps btn:2 Greater Blessing of Kings once both are learned")
+
     local priestDispelSlot
     for _, slot in ipairs(namespace.CLASS_BLUEPRINTS.PRIEST.slots) do
         if slot.key == "N4" then priestDispelSlot = slot end
@@ -372,6 +407,82 @@ addonEventFrame.scripts.OnEvent(addonEventFrame, "ADDON_LOADED", "ForeverAltsMac
         and shAllThree:find("Cure Poison", 1, true) ~= nil
         and shAllThree:find("Purge", 1, true) ~= nil,
         "Shaman Cure Purge MO keeps all three spells <= 255 chars when learned")
+
+    -- WoW: Forever scraped-spell assertions
+    local prGreaterHealSlot, prFortSlot
+    for _, slot in ipairs(namespace.CLASS_BLUEPRINTS.PRIEST.slots) do
+        if slot.key == "G" then prGreaterHealSlot = slot end
+        if slot.key == "F5" then prFortSlot = slot end
+    end
+    local ghLesser, ghLesserAd = namespace.Internal.CompileMacroBodyForCharacter(
+        prGreaterHealSlot.macro, "PRIEST", { ["lesser heal"] = true }, true)
+    check(ghLesserAd == true and ghLesser:find("Lesser Heal", 1, true) ~= nil
+        and ghLesser:find("Greater Heal", 1, true) == nil,
+        "Priest Greater Heal MO falls back to Lesser Heal (Lv 1-15)")
+    local ghHeal, ghHealAd = namespace.Internal.CompileMacroBodyForCharacter(
+        prGreaterHealSlot.macro, "PRIEST", { ["lesser heal"] = true, ["heal"] = true }, true)
+    check(ghHealAd == true and ghHeal:find("#showtooltip Heal", 1, true) ~= nil
+        and ghHeal:find("Greater Heal", 1, true) == nil,
+        "Priest Greater Heal MO falls back to Heal (Lv 16-39)")
+    local ghFull, ghFullAd = namespace.Internal.CompileMacroBodyForCharacter(
+        prGreaterHealSlot.macro, "PRIEST", { ["lesser heal"] = true, ["heal"] = true, ["greater heal"] = true }, true)
+    check(ghFullAd == false and ghFull:find("Greater Heal", 1, true) ~= nil,
+        "Priest Greater Heal MO stays Greater Heal once learned (Lv 40+)")
+
+    local fortOnly, fortOnlyAd = namespace.Internal.CompileMacroBodyForCharacter(
+        prFortSlot.macro, "PRIEST", { ["power word: fortitude"] = true }, true)
+    check(fortOnlyAd == true
+        and fortOnly:find("Power Word: Fortitude", 1, true) ~= nil
+        and fortOnly:find("Prayer of Fortitude", 1, true) == nil
+        and fortOnly:find("btn:2", 1, true) == nil,
+        "Priest Fortitude macro prunes Prayer of Fortitude and btn:2 until learned")
+    local fortBoth, fortBothAd = namespace.Internal.CompileMacroBodyForCharacter(
+        prFortSlot.macro, "PRIEST", { ["power word: fortitude"] = true, ["prayer of fortitude"] = true }, true)
+    check(fortBothAd == false
+        and fortBoth:find("btn:2", 1, true) ~= nil
+        and fortBoth:find("Prayer of Fortitude", 1, true) ~= nil
+        and fortBoth:find("Power Word: Fortitude", 1, true) ~= nil,
+        "Priest Fortitude macro keeps btn:2 Prayer of Fortitude once both are learned")
+
+    local druidResSlot
+    for _, slot in ipairs(namespace.CLASS_BLUEPRINTS.DRUID.slots) do
+        if slot.key == "F4" then druidResSlot = slot end
+    end
+    local drOnlyRevive, drOnlyReviveAd = namespace.Internal.CompileMacroBodyForCharacter(
+        druidResSlot.macro, "DRUID", { ["revive"] = true }, true)
+    check(drOnlyReviveAd == true
+        and drOnlyRevive:find("Revive", 1, true) ~= nil
+        and drOnlyRevive:find("Rebirth", 1, true) == nil,
+        "Druid Revive Rebirth prunes Rebirth when only Revive is learned")
+    local drBoth, drBothAd = namespace.Internal.CompileMacroBodyForCharacter(
+        druidResSlot.macro, "DRUID", { ["revive"] = true, ["rebirth"] = true }, true)
+    check(drBothAd == false
+        and drBoth:find("combat", 1, true) ~= nil
+        and drBoth:find("Rebirth", 1, true) ~= nil
+        and drBoth:find("Revive", 1, true) ~= nil,
+        "Druid Revive Rebirth keeps combat Rebirth and Revive when both are learned")
+
+    local shamanSQSlot, rogueQSlot
+    for _, slot in ipairs(namespace.CLASS_BLUEPRINTS.SHAMAN.slots) do
+        if slot.key == "SQ" then shamanSQSlot = slot end
+    end
+    for _, slot in ipairs(namespace.CLASS_BLUEPRINTS.ROGUE.slots) do
+        if slot.key == "Q" then rogueQSlot = slot end
+    end
+    check(shamanSQSlot and shamanSQSlot.spells[1] == "Chain Lightning" and shamanSQSlot.spells[2] == "Fire Nova",
+        "Shaman SQ holds Chain Lightning with Fire Nova (not Fire Nova Totem)")
+    local hasShank = false
+    for _, sp in ipairs(rogueQSlot and rogueQSlot.spells or {}) do
+        if sp == "Shank" then hasShank = true end
+    end
+    check(hasShank, "Rogue Q includes WoW Forever Shank")
+    local warProt = namespace.CLASS_BLUEPRINTS.WARRIOR.specs.PROTECTION
+    local warProtFiller
+    for _, slot in ipairs(warProt and warProt.slots or {}) do
+        if slot.key == "1" then warProtFiller = slot end
+    end
+    check(warProt and warProtFiller and warProtFiller.macro and warProtFiller.macro.name == "Shield Slam",
+        "Warrior PROTECTION spec exists with Shield Slam on 1")
 end)()
 
 local originalCCVar, originalGetCVar, originalSetCVar = C_CVar, GetCVar, SetCVar

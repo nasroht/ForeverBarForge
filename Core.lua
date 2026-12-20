@@ -1230,6 +1230,15 @@ local function CompileMacroBodyForCharacter(entry, classToken, learnedSpells, sc
             working = working:gsub("mod:ctrl,", "")
             adapted = true
         end
+        if working:find("Greater Heal", 1, true) and not learnedSpells["greater heal"] then
+            if learnedSpells["heal"] then
+                working = working:gsub("Greater Heal", "Heal")
+                adapted = true
+            elseif learnedSpells["lesser heal"] then
+                working = working:gsub("Greater Heal", "Lesser Heal")
+                adapted = true
+            end
+        end
     end
 
     local outLines = {}
