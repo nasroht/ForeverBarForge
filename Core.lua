@@ -383,10 +383,6 @@ end
 
 -- Valid static slots: Bars 1-6 (1..72) and MultiBars 5-7 (145..180).
 -- Excludes Bonus Action Bars (73..120) and unused slots (121..144).
-local function IsBonusOrUnusedSlot(slot)
-    return type(slot) == "number" and slot >= 73 and slot <= 144
-end
-
 local function IsValidStaticSlot(slot)
     if type(slot) ~= "number" or slot ~= math.floor(slot) then
         return false
@@ -1463,28 +1459,42 @@ end
 -- Reserve Character-Specific macro slots for Consumable Autopilot:
 -- 7 for mana classes (HP+..Band+), 5 for non-mana classes (Rogue/Warrior skip MP+ & Drink+).
 -- Class macros overflow to General with class-prefixed names once remaining class capacity is reached.
-local function GetAutopilotReservedSlots(classToken)
-    return IsManaClass(classToken) and 7 or 5
-end
-
-local function CountAutopilotCharMacros()
+local function CountAutopilotMacrosByTab()
     local maxGlobal = MAX_ACCOUNT_MACROS or 120
-    local _, numChar = ns.API.GetMacroCount()
-    local count = 0
+    local numGlobal, numChar = ns.API.GetMacroCount()
+    local inGeneral, inChar = 0, 0
+    for i = 1, numGlobal do
+        local name = ns.API.GetMacroInfo(i)
+        if IsProtectedAutopilotMacro(name) then
+            inGeneral = inGeneral + 1
+        end
+    end
     for i = maxGlobal + 1, maxGlobal + numChar do
         local name = ns.API.GetMacroInfo(i)
         if IsProtectedAutopilotMacro(name) then
-            count = count + 1
+            inChar = inChar + 1
         end
     end
-    return count
+    return inGeneral, inChar
+end
+
+local function GetAutopilotReservedSlots(classToken)
+    local inGeneral, inChar = CountAutopilotMacrosByTab()
+    -- If Autopilot macros live in General and none are in Character, free all Character slots.
+    if inGeneral > 0 and inChar == 0 then
+        return 0
+    end
+    return IsManaClass(classToken) and 7 or 5
 end
 
 local function GetEffectiveClassCharCap(classToken)
     local maxChar = MAX_CHARACTER_MACROS or 18
-    local apInChar = CountAutopilotCharMacros()
-    local reserve = GetAutopilotReservedSlots(classToken)
-    local remainingReserve = math.max(0, reserve - apInChar)
+    local inGeneral, inChar = CountAutopilotMacrosByTab()
+    if inGeneral > 0 and inChar == 0 then
+        return maxChar
+    end
+    local reserve = IsManaClass(classToken) and 7 or 5
+    local remainingReserve = math.max(0, reserve - inChar)
     return math.max(0, maxChar - remainingReserve)
 end
 
@@ -1510,7 +1520,11 @@ local function CanUpdateMacroOwnership(entry, classToken, characterKey, scope, i
     local ownerKey = MacroOwnershipKey(scope, name, scope == "character" and characterKey or nil)
     local existingOwner = ForeverAltsMacrosDB.macroOwnerships[ownerKey]
     local requestedOwner = ResolveMacroOwner(entry, classToken, characterKey)
-    if existingOwner and SameMacroOwner(existingOwner, requestedOwner) then
+    if existingOwner and (
+        SameMacroOwner(existingOwner, requestedOwner)
+        or (existingOwner.kind == "overflow" and requestedOwner.kind == "class"
+            and existingOwner.classToken == requestedOwner.classToken)
+    ) then
         return true
     end
     if not existingOwner and allowLegacy then
@@ -1868,7 +1882,6 @@ local function UpsertMacro(entry, classToken, compiledBody)
     end
 
     local maxGlobal = MAX_ACCOUNT_MACROS or 120
-    local maxChar = MAX_CHARACTER_MACROS or 18
     icon = icon or "INV_MISC_QUESTIONMARK"
 
     if entry.scope == "general" then
@@ -1926,6 +1939,27 @@ local function UpsertMacro(entry, classToken, compiledBody)
             end
         end
         if existingIdx then
+            -- If a class-owned overflow macro sits in General and this character now has room
+            -- in the Character-Specific tab, promote it back to Character and remove the General copy.
+            if existingIdx <= maxGlobal and isClassPrefixedEntry then
+                local _, numCharNow = ns.API.GetMacroCount()
+                local classCharCapNow = GetEffectiveClassCharCap(classToken)
+                local overflowOwnerKey = MacroOwnershipKey("general", existingName, nil)
+                local overflowOwner = ForeverAltsMacrosDB.macroOwnerships[overflowOwnerKey]
+                local ownedByThisClass = overflowOwner
+                    and (overflowOwner.kind == "overflow" or overflowOwner.kind == "class")
+                    and overflowOwner.classToken == classToken
+                if numCharNow < classCharCapNow and ownedByThisClass then
+                    local promotedIdx = ns.API.CreateMacro(entry.name, icon, body, true)
+                    if promotedIdx then
+                        if ns.API.IsAvailable("DeleteMacro") then
+                            ns.API.DeleteMacro(existingIdx)
+                            ForeverAltsMacrosDB.macroOwnerships[overflowOwnerKey] = nil
+                        end
+                        return promotedIdx, "updated", "char"
+                    end
+                end
+            end
             local renameTo = (existingIdx > maxGlobal and existingName == legacyPrefixedName
                 and existingName ~= entry.name) and entry.name or nil
             ns.API.EditMacro(existingIdx, renameTo, icon, body)
@@ -2264,9 +2298,9 @@ local function ReadTalentTabPoints(tabIndex, activeGroup)
     if type(GetTalentTabInfo) ~= "function" then
         return nil, nil
     end
-    local ok, r1, r2, r3, r4, r5 = pcall(GetTalentTabInfo, tabIndex, false, false, activeGroup)
+    local ok, r1, r2, r3, _, r5 = pcall(GetTalentTabInfo, tabIndex, false, false, activeGroup)
     if not ok then
-        ok, r1, r2, r3, r4, r5 = pcall(GetTalentTabInfo, tabIndex)
+        ok, r1, r2, r3, _, r5 = pcall(GetTalentTabInfo, tabIndex)
     end
     if not ok then
         return nil, nil
@@ -2472,12 +2506,36 @@ local function ResolveLayoutProfile(profileId, classToken)
     }
 end
 
+-- Read-only built-in bar presets: 3x12 and 4x12 keybound grids plus fixed click-only bar slots.
+local BUILTIN_BARS_PRESETS = {
+    ["builtin:bars:3x12"] = {
+        id = "builtin:bars:3x12",
+        name = "3x12 Keybound + Fixed Click Bars",
+        kind = "bars",
+        gridRows = 3,
+        gridCols = 12,
+        fixedSlots = { 36, 37, 48 }, -- Mount, Hearthstone, Sit (mouse-click only)
+        cells = {},
+        readonly = true,
+    },
+    ["builtin:bars:4x12"] = {
+        id = "builtin:bars:4x12",
+        name = "4x12 Keybound + Fixed Click Bars",
+        kind = "bars",
+        gridRows = 4,
+        gridCols = 12,
+        fixedSlots = { 36, 37, 48 }, -- Mount, Hearthstone, Sit (mouse-click only)
+        cells = {},
+        readonly = true,
+    },
+}
+
 local function ResolveBarsProfile(profileId)
     if type(profileId) ~= "string" or profileId == "" then
         return nil, "INVALID_PROFILE_ID"
     end
     EnsureDB()
-    local profile = ForeverAltsMacrosDB.profiles.bars[profileId]
+    local profile = ForeverAltsMacrosDB.profiles.bars[profileId] or BUILTIN_BARS_PRESETS[profileId]
     if not profile then
         return nil, "PROFILE_NOT_FOUND"
     end
@@ -2681,6 +2739,121 @@ local function CollectMissingLoaderAPIs(mode, macroEntries, spellEntries, learne
 end
 
 local publicPlanSequence = 0
+
+-- Fixed utility bar rules for tracking slots 26, 27 (Herbs/Minerals dedupe), and 38 (Dwarf Find Treasure).
+-- Slots 25 ("Auto") and 39 ("Random Pet") live in ns.GENERAL_MACROS and are managed by Layer 1.
+local function ApplyFixedUtilityBarRules(mode, learnedSpells, claimedSlots, mutationSnapshot)
+    if mode == "create" or mode == "plan" then
+        return
+    end
+
+    local function SnapshotActionIfNeeded(slot)
+        if mutationSnapshot and mutationSnapshot.actions and not mutationSnapshot.actions[slot]
+            and ns.API.IsAvailable("GetActionInfo") then
+            mutationSnapshot.actions[slot] = CaptureActionState(slot)
+        end
+    end
+
+    -- Resolve a tracking spell only if actually learned by the character.
+    local function ResolveTrackingRec(spellName)
+        local key = NormalizeSpellName(spellName)
+        local rec = learnedSpells[key]
+        if rec then
+            return rec
+        end
+        local spellID
+        if type(C_Spell) == "table" and type(C_Spell.GetSpellInfo) == "function" then
+            local info = C_Spell.GetSpellInfo(spellName)
+            if info and info.spellID then
+                spellID = info.spellID
+            end
+        elseif type(GetSpellInfo) == "function" then
+            spellID = select(7, GetSpellInfo(spellName))
+        end
+        if spellID then
+            local known = (type(IsSpellKnown) == "function" and IsSpellKnown(spellID))
+                or (type(IsPlayerSpell) == "function" and IsPlayerSpell(spellID))
+            if known then
+                return { name = spellName, spellID = spellID }
+            end
+        end
+        return nil
+    end
+
+    local function IsTrackingSpellOnSlot(slot)
+        if type(GetActionInfo) ~= "function" then
+            return false
+        end
+        local actionType, actionID = GetActionInfo(slot)
+        if actionType ~= "spell" or not actionID then
+            return false
+        end
+        local name
+        if type(C_Spell) == "table" and type(C_Spell.GetSpellInfo) == "function" then
+            local info = C_Spell.GetSpellInfo(actionID)
+            name = info and info.name
+        elseif type(GetSpellInfo) == "function" then
+            name = GetSpellInfo(actionID)
+        end
+        if type(name) ~= "string" then
+            return false
+        end
+        local norm = NormalizeSpellName(name)
+        return norm == "find herbs" or norm == "find minerals"
+    end
+
+    -- Slots 26 & 27: Find Herbs / Find Minerals deduplication
+    local herbRec = ResolveTrackingRec("Find Herbs")
+    local mineRec = ResolveTrackingRec("Find Minerals")
+    local slot26Rec = herbRec or mineRec
+    local slot27Rec = (herbRec and mineRec) and mineRec or nil
+
+    if mode == "scan" then
+        Print(string.format("  [U][%s] Slot 26 -> %s",
+            slot26Rec and "OK" or "EMPTY", slot26Rec and slot26Rec.name or "<blank>"))
+        Print(string.format("  [U][%s] Slot 27 -> %s",
+            slot27Rec and "OK" or "KEEP/CLEAR", slot27Rec and slot27Rec.name or "<clear only if tracking>"))
+    else
+        if slot26Rec and not claimedSlots[26] and not IsProtectedKey("SLOT26") then
+            SnapshotActionIfNeeded(26)
+            if ns.API.PlaceSpell(slot26Rec, 26) then
+                claimedSlots[26] = "U"
+            else
+                Warn(string.format("  [U][FAIL] Could not place %s on Slot 26.", slot26Rec.name))
+            end
+        end
+        if not claimedSlots[27] and not IsProtectedKey("SLOT27") then
+            if slot27Rec then
+                SnapshotActionIfNeeded(27)
+                if ns.API.PlaceSpell(slot27Rec, 27) then
+                    claimedSlots[27] = "U"
+                else
+                    Warn(string.format("  [U][FAIL] Could not place %s on Slot 27.", slot27Rec.name))
+                end
+            elseif IsTrackingSpellOnSlot(27) and type(PickupAction) == "function" and type(ClearCursor) == "function" then
+                SnapshotActionIfNeeded(27)
+                RemoveActionFromSlot(27)
+            end
+        end
+    end
+
+    -- Slot 38: Find Treasure (Dwarf only; otherwise leave blank / untouched)
+    local raceToken = (type(UnitRace) == "function") and select(2, UnitRace("player")) or nil
+    local isDwarf = type(raceToken) == "string" and raceToken:upper() == "DWARF"
+    local treasureRec = isDwarf and ResolveTrackingRec("Find Treasure") or nil
+    if mode == "scan" then
+        Print(string.format("  [U][%s] Slot 38 -> %s",
+            treasureRec and "OK" or "BLANK", treasureRec and treasureRec.name or "<leave blank>"))
+    elseif treasureRec and not claimedSlots[38] and not IsProtectedKey("SLOT38") then
+        SnapshotActionIfNeeded(38)
+        if ns.API.PlaceSpell(treasureRec, 38) then
+            claimedSlots[38] = "U"
+        else
+            Warn("  [U][FAIL] Could not place Find Treasure on Slot 38.")
+        end
+    end
+end
+
 
 local function RunLoader(mode, options)
     options = type(options) == "table" and options or {}
@@ -3462,6 +3635,8 @@ local function RunLoader(mode, options)
         end
     end
 
+    ApplyFixedUtilityBarRules(mode, learnedSpells, claimedSlots, mutationSnapshot)
+
     if mutationSnapshot then
         local saved, changedMacros, changedSlots = CommitMutationSnapshot(characterKey, mutationSnapshot)
         if saved then
@@ -3945,6 +4120,151 @@ local function InspectActionBars()
 end
 
 -- Bugfix #2: Strictly cleans ONLY pack-owned unlearned macros (never removes custom user macros).
+-- Audit and reclaim class-prefixed overflow macros (e.g. PAL_*, WLK_*) sitting in the General tab.
+-- Reports why each entry stayed in General (untracked, unlearned, or cap full) and safely removes
+-- verified General overflow copies when an unprefixed Character copy exists or room is available.
+local function ReclaimOverflowMacros()
+    if type(InCombatLockdown) ~= "function" then
+        return { success = false, code = "UNSUPPORTED_API", detail = "InCombatLockdown is unavailable." }
+    end
+    if InCombatLockdown() then
+        Err("Cannot reclaim macros while in combat. Leave combat and run /fam reclaim again.")
+        return { success = false, code = "COMBAT_LOCKDOWN", detail = "Leave combat before reclaiming macros." }
+    end
+    if not ns.API.IsAvailable("GetNumMacros") or not ns.API.IsAvailable("GetMacroInfo") then
+        return { success = false, code = "UNSUPPORTED_API", detail = "Macro lookup APIs are unavailable." }
+    end
+
+    local charKey = EnsureDB()
+    local _, classToken = UnitClass("player")
+    local prefix = (ns.CLASS_PREFIXES and ns.CLASS_PREFIXES[classToken]) or ""
+    if prefix == "" then
+        Print("No class prefix defined for " .. tostring(classToken) .. ".")
+        return { success = true, reclaimed = 0, promoted = 0, skipped = 0 }
+    end
+
+    local learnedSpells, scannedAny = BuildLearnedSpellSet()
+    local _, _, macroEntries = BuildPackForCurrentCharacter(learnedSpells)
+    local druidForms = (classToken == "DRUID") and BuildDruidFormMap(learnedSpells) or nil
+
+    -- Map prefixed overflow name -> pack entry metadata for the active character
+    local packByPrefixed = {}
+    for _, entry in ipairs(macroEntries) do
+        if (entry.scope or "character") == "character" and not entry.preserveExisting then
+            local pName = MakePrefixedName(classToken, entry.name)
+            local compiledBody = CompileMacroBodyForCharacter(entry, classToken, learnedSpells, scannedAny, druidForms)
+            local usable = IsMacroEntryUsable(entry, learnedSpells, scannedAny, compiledBody)
+            packByPrefixed[pName] = {
+                entry = entry,
+                body = compiledBody,
+                usable = usable,
+            }
+        end
+    end
+
+    local numGlobal, numChar = ns.API.GetMacroCount()
+    local classCharCap = GetEffectiveClassCharCap(classToken)
+    local inGeneralAP, inCharAP = CountAutopilotMacrosByTab()
+    Print(string.format(
+        "Reclaim audit for %s (prefix: %s | Char: %d/%d, cap: %d | Autopilot: %d Gen, %d Char)...",
+        tostring(classToken), prefix, numChar, MAX_CHARACTER_MACROS or 18, classCharCap, inGeneralAP, inCharAP
+    ))
+
+    local toInspect = {}
+    for i = 1, numGlobal do
+        local name, icon, body = ns.API.GetMacroInfo(i)
+        if type(name) == "string" and name:sub(1, #prefix) == prefix then
+            toInspect[#toInspect + 1] = { index = i, name = name, icon = icon, body = body }
+        end
+    end
+
+    if #toInspect == 0 then
+        Print("No " .. prefix .. "* overflow macros found in the General tab.")
+        return { success = true, reclaimed = 0, promoted = 0, skipped = 0 }
+    end
+
+    local reclaimed, promoted, skipped = 0, 0, 0
+    -- Process from highest index down so DeleteMacro never shifts earlier indices.
+    for idx = #toInspect, 1, -1 do
+        local item = toInspect[idx]
+        local ownerKey = MacroOwnershipKey("general", item.name, nil)
+        local owner = ForeverAltsMacrosDB.macroOwnerships[ownerKey]
+        local ownedByThisClass = owner
+            and (owner.kind == "overflow" or owner.kind == "class")
+            and owner.classToken == classToken
+        local meta = packByPrefixed[item.name]
+
+        if not ownedByThisClass then
+            skipped = skipped + 1
+            Warn(string.format("  [SKIP] %s — untracked or not owned by %s (run /fam adopt all first).",
+                item.name, tostring(classToken)))
+        elseif meta and FindMacroIndexInScope(meta.entry.name, "character") then
+            if ns.API.IsAvailable("DeleteMacro") then
+                ns.API.DeleteMacro(item.index)
+                ForeverAltsMacrosDB.macroOwnerships[ownerKey] = nil
+                reclaimed = reclaimed + 1
+                Print(string.format('  [REMOVED] %s — unprefixed "%s" already exists in Character tab.',
+                    item.name, meta.entry.name))
+            end
+        elseif not meta or not meta.usable then
+            skipped = skipped + 1
+            Print(string.format("  [KEEP] %s — unlearned spell or inactive spec macro (not in current usable pack).",
+                item.name))
+        else
+            local _, curChar = ns.API.GetMacroCount()
+            if curChar >= classCharCap then
+                skipped = skipped + 1
+                Warn(string.format("  [FULL] %s — Character cap reached (%d/%d).", item.name, curChar, classCharCap))
+            else
+                local icon = meta.entry.icon or item.icon or "INV_MISC_QUESTIONMARK"
+                local newIdx = ns.API.CreateMacro(meta.entry.name, icon, meta.body, true)
+                if newIdx then
+                    RecordMacroOwnership(newIdx, "char", meta.entry, classToken, charKey)
+                    if ns.API.IsAvailable("DeleteMacro") then
+                        ns.API.DeleteMacro(item.index)
+                        ForeverAltsMacrosDB.macroOwnerships[ownerKey] = nil
+                    end
+                    promoted = promoted + 1
+                    reclaimed = reclaimed + 1
+                    Print(string.format('  [PROMOTED] %s -> "%s" (Character tab; General copy removed).',
+                        item.name, meta.entry.name))
+                else
+                    skipped = skipped + 1
+                    Err(string.format('  [FAIL] Could not create Character macro "%s" for %s.',
+                        meta.entry.name, item.name))
+                end
+            end
+        end
+    end
+
+    Print(string.format("Reclaim complete: %d removed (%d promoted to Character), %d skipped.",
+        reclaimed, promoted, skipped))
+    return { success = true, reclaimed = reclaimed, promoted = promoted, skipped = skipped }
+end
+
+function ns.API.ReclaimOverflow(options)
+    options = type(options) == "table" and options or {}
+    local previousQuiet = apiQuietOutput
+    apiQuietOutput = options.output ~= "chat"
+    local ok, result = pcall(ReclaimOverflowMacros)
+    apiQuietOutput = previousQuiet
+    if not ok then
+        error(result, 0)
+    end
+    if options.output == "chat" and result and not result.success
+        and result.code ~= "COMBAT_LOCKDOWN" then
+        Err(tostring(result.code) .. ": " .. tostring(result.detail))
+    end
+    if result and result.success and (result.reclaimed or 0) > 0 then
+        EmitAPIEvent("STATE_CHANGED", {
+            changeType = "overflow_reclaimed",
+            detail = { reclaimed = result.reclaimed, promoted = result.promoted },
+            characterKey = GetCharKey(),
+        })
+    end
+    return CloneDTO(result)
+end
+
 local function CleanUnlearnedPackMacros()
     if type(InCombatLockdown) ~= "function" then
         return { success = false, code = "UNSUPPORTED_API", detail = "InCombatLockdown is unavailable." }
@@ -4016,6 +4336,7 @@ local function PrintHelp()
     Print("  /fam unprotect <token>   Remove protection from a key on this character")
     Print("  /fam protected           List protected keys for this character")
     Print("  /fam clean               Remove unlearned pack macros from static bars (never touches custom macros)")
+    Print("  /fam reclaim             Promote/remove this class's General overflow macros (e.g. PAL_*) into Character tab")
     Print("  /fam create              Create/update learned macros only (do not touch action bars)")
     Print("  /fam bars                Inspect detected Blizzard/Ellesmere/addon bar buttons & keybinds")
     Print("  /fam adopt <name|all>    Claim untracked macros with names used by this class's pack")
@@ -4516,7 +4837,15 @@ function ns.API.ListProfiles(kind)
     end
     EnsureDB()
     local profiles = {}
-    if storageKey == "layouts" then
+    if storageKey == "bars" then
+        for _, presetId in ipairs({ "builtin:bars:3x12", "builtin:bars:4x12" }) do
+            local preset = BUILTIN_BARS_PRESETS[presetId]
+            local dto = CloneDTO(preset)
+            if dto then
+                profiles[#profiles + 1] = dto
+            end
+        end
+    elseif storageKey == "layouts" then
         local classTokens = {}
         for classToken in pairs(ns.CLASS_BLUEPRINTS or {}) do
             classTokens[#classTokens + 1] = classToken
@@ -5251,7 +5580,7 @@ function ns.API.SavePreset(profileId, presetData)
             return false, errCode, "The referenced layout profile is unavailable for this class."
         end
     end
-    if presetData.barProfileId and not ForeverAltsMacrosDB.profiles.bars[presetData.barProfileId] then
+    if presetData.barProfileId and not ResolveBarsProfile(presetData.barProfileId) then
         return false, "PROFILE_NOT_FOUND", "The referenced bars profile does not exist."
     end
     local existing = ForeverAltsMacrosDB.profiles.presets[profileId]
@@ -5293,6 +5622,8 @@ function ns.API.CopyProfile(kind, srcId, dstId)
         if classToken then
             source = ResolveLayoutProfile(srcId, classToken)
         end
+    elseif not source and storageKey == "bars" and type(srcId) == "string" then
+        source = BUILTIN_BARS_PRESETS[srcId]
     end
     if not source then
         return false, "PROFILE_NOT_FOUND", "The source profile does not exist."
@@ -5438,6 +5769,8 @@ local function HandleSlashCommand(input)
         ns.API.GetMatrixReport({ filterRole = rest, output = "chat" })
     elseif cmd == "clean" or cmd == "clear" then
         ns.API.CleanUnlearned({ output = "chat" })
+    elseif cmd == "reclaim" then
+        ns.API.ReclaimOverflow({ output = "chat" })
     elseif cmd == "create" or cmd == "macros" then
         ns.API.Apply({ mode = "create", output = "chat" })
     elseif cmd == "bars" or cmd == "inspect" then

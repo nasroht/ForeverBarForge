@@ -148,8 +148,8 @@ end
 local addonEventFrame
 function CreateFrame()
     local frame = { scripts = {} }
-    function frame:RegisterEvent() end
-    function frame:UnregisterEvent() end
+    function frame.RegisterEvent() end
+    function frame.UnregisterEvent() end
     function frame:SetScript(scriptName, callback)
         self.scripts[scriptName] = callback
     end
@@ -1003,7 +1003,7 @@ check(matrixOutput:find("body_too_long", 1, true) ~= nil, "macro creation reject
 check(#macroStore == 0, "overlong-body macro is not created")
 
 local existingBody = "#showtooltip Existing"
-matrixOutput = runCreateWith({
+runCreateWith({
     key = "F1",
     name = "SharedMacro",
     body = "#showtooltip Paladin",
@@ -1028,7 +1028,7 @@ check(#macroStore == 2 and macroStore[1].name == "PAL_SharedMacro"
     and macroStore[2].name == namespace.CLASS_PREFIXES.WARLOCK .. "SharedMacro",
     "classes sharing a blueprint macro name keep separate overflow ownership")
 
-matrixOutput = runCreateWith({
+runCreateWith({
     key = "F1",
     name = "SharedMacro",
     body = "#showtooltip CurrentClass",
@@ -1041,7 +1041,7 @@ check(#macroStore == 2 and macroStore[1].body == existingBody,
     "conflicting account-wide macro is preserved when a class overflow copy is created")
 check(macroStore[2].name == "PAL_SharedMacro", "class overflow macro uses its class-prefixed name")
 
-matrixOutput = runCreateWith({
+runCreateWith({
     key = "F1",
     name = "SharedMacro",
     body = existingBody,
@@ -1068,7 +1068,7 @@ check(#macroStore == 1 and macroStore[1].body == existingBody,
     "full account pool never overwrites a conflicting macro")
 MAX_ACCOUNT_MACROS = originalMaxAccountMacros
 
-matrixOutput = runCreateWith({
+runCreateWith({
     key = "F1",
     name = "CustomMacro",
     scope = "general",
@@ -1269,6 +1269,130 @@ SlashCmdList.FOREVERALTSMACROS("rollback")
 check(rollbackActions[61] and rollbackActions[61].actionID == 999
     and table.concat(messages, "\n"):find("partially complete", 1, true) ~= nil,
     "rollback leaves an action slot untouched after a later manual change")
+
+-- Regression tests for v3.3.5 fixes:
+-- 1. Zero DUPLICATE_SPELL warnings in /fam matrix
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("matrix")
+local matrixDupCount = 0
+for _, msg in ipairs(messages) do
+    if msg:find("[WARNING][DUPLICATE_SPELL", 1, true) then
+        matrixDupCount = matrixDupCount + 1
+    end
+end
+check(matrixDupCount == 0, "matrix emits zero DUPLICATE_SPELL warnings after F7/F8 dedupe")
+
+-- 2. /fam scan does not mutate macros (strictly read-only dry run)
+macroStore = {}
+ForeverAltsMacrosDB.macroOwnerships = {}
+namespace.AUTOPILOT_MACROS = {}
+namespace.UNIVERSAL_SPELLS = {}
+namespace.UNIVERSAL_ITEMS = {}
+namespace.GENERAL_MACROS = {
+    { key = "SLOT25", slot = 25, name = "Auto", scope = "general", icon = "INV_Chest_Chain_05", body = "/fam" },
+    { key = "SLOT39", slot = 39, name = "Random Pet", scope = "general", icon = "Ability_Hunter_BeastCall", body = "/run" },
+}
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("scan")
+check(#macroStore == 0, "dry-run scan does not create Auto or Random Pet macros")
+
+-- 3. Slot 27 custom action is preserved when lacking Herbalism/Mining
+rollbackActions = { [27] = { actionType = "item", actionID = 555 } }
+rollbackCursor = nil
+GetActionInfo = function(slot)
+    local action = rollbackActions[slot]
+    if action then
+        return action.actionType, action.actionID
+    end
+end
+GetCursorInfo = function()
+    return rollbackCursor and rollbackCursor.actionType or nil
+end
+ClearCursor = function() rollbackCursor = nil end
+PickupMacro = function(index)
+    rollbackCursor = { actionType = "macro", actionID = index }
+end
+PickupAction = function(slot)
+    rollbackCursor = rollbackActions[slot]
+    rollbackActions[slot] = nil
+end
+PlaceAction = function(slot)
+    if rollbackCursor then
+        local displaced = rollbackActions[slot]
+        rollbackActions[slot] = rollbackCursor
+        rollbackCursor = displaced
+    end
+end
+DeleteMacro = function(index)
+    table.remove(macroStore, index)
+end
+runCreateWith({
+    key = "SLOT_GUARD_OK",
+    slot = 61,
+    name = "SlotGuardOK",
+    body = "#showtooltip SlotGuardOK",
+    scope = "general",
+}, nil, nil, "run")
+check(rollbackActions[27] and rollbackActions[27].actionType == "item" and rollbackActions[27].actionID == 555,
+    "ApplyFixedUtilityBarRules preserves custom Slot 27 action when tracking spells are missing")
+
+-- 4. /fam reclaim removes a tracked General overflow duplicate without runtime error
+local reclaimGeneral = {
+    { name = "PAL_Judgement", icon = "INV_MISC_QUESTIONMARK", body = "#showtooltip Judgement\n/cast Judgement" },
+}
+local reclaimChar = {
+    { name = "Judgement", icon = "INV_MISC_QUESTIONMARK", body = "#showtooltip Judgement\n/cast Judgement" },
+}
+MAX_ACCOUNT_MACROS = 120
+MAX_CHARACTER_MACROS = 18
+GetNumMacros = function() return #reclaimGeneral, #reclaimChar end
+GetMacroInfo = function(index)
+    if index <= 120 then
+        local m = reclaimGeneral[index]
+        if m then return m.name, m.icon, m.body end
+    else
+        local m = reclaimChar[index - 120]
+        if m then return m.name, m.icon, m.body end
+    end
+end
+GetMacroIndexByName = function(name)
+    for i, m in ipairs(reclaimGeneral) do
+        if m.name == name then return i end
+    end
+    for i, m in ipairs(reclaimChar) do
+        if m.name == name then return 120 + i end
+    end
+    return 0
+end
+DeleteMacro = function(index)
+    if index <= 120 then
+        table.remove(reclaimGeneral, index)
+    else
+        table.remove(reclaimChar, index - 120)
+    end
+end
+UnitClass = function() return "Paladin", "PALADIN" end
+namespace.CLASS_BLUEPRINTS = {
+    PALADIN = {
+        altName = "TestPally",
+        slots = {
+            {
+                key = "2",
+                macro = { name = "Judgement", body = "#showtooltip Judgement\n/cast Judgement", scope = "character", icon = "INV_MISC_QUESTIONMARK" },
+            },
+        },
+    },
+}
+namespace.GENERAL_MACROS = {}
+ForeverAltsMacrosDB.macroOwnerships = {
+    ["general:PAL_Judgement"] = { kind = "overflow", classToken = "PALADIN" },
+}
+messages = {}
+SlashCmdList.FOREVERALTSMACROS("reclaim")
+local reclaimOutput = table.concat(messages, "\n")
+check(#reclaimGeneral == 0 and #reclaimChar == 1 and reclaimChar[1].name == "Judgement"
+    and reclaimOutput:find("[REMOVED] PAL_Judgement", 1, true) ~= nil,
+    "reclaim removes tracked General overflow duplicate when Character copy exists without quote crash")
 
 namespace.AUTOPILOT_MACROS = originalRollbackAP
 namespace.UNIVERSAL_SPELLS = originalRollbackSpells

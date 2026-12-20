@@ -258,6 +258,22 @@ ns.GENERAL_MACROS = {
         scope            = "general",
         preserveExisting = true,
     },
+    {
+        key   = "SLOT25",
+        slot  = 25,
+        name  = "Auto",
+        scope = "general",
+        icon  = "INV_Chest_Chain_05",
+        body  = "/fam",
+    },
+    {
+        key   = "SLOT39",
+        slot  = 39,
+        name  = "Random Pet",
+        scope = "general",
+        icon  = "Ability_Hunter_BeastCall",
+        body  = '/run if C_PetJournal and C_PetJournal.SummonRandomPet then C_PetJournal.SummonRandomPet(false) else local n=GetNumCompanions and GetNumCompanions("CRITTER") or 0 if n>0 then CallCompanion("CRITTER",random(1,n)) end end',
+    },
 }
 
 -- Dalorrian's Consumable Autopilot macros (protected from edits; stub-created & placed even with empty bags).
@@ -329,7 +345,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("F5", { spells = { "Blessing of Kings" } }),
             Slot("F6", { spells = { "Blessing of Might" } }),
             Slot("F7", { spells = { "Blessing of Wisdom" } }),
-            Slot("F8", { spells = { "Find Minerals", "Fishing" } }),
+            Slot("F8", { spells = { "Find Herbs", "Find Minerals" } }),
         },
         specs = {
             HOLY = {
@@ -397,8 +413,8 @@ ns.CLASS_BLUEPRINTS = {
             Slot("F4", { spells = { "Poisons" } }),
             Slot("F5", { spells = { "Pick Lock" } }),
             Slot("F6", { spells = { "Disarm Trap" } }),
-            Slot("F7", { spells = { "Find Minerals", "Find Herbs" } }),
-            Slot("F8", { spells = { "Skinning" } }),
+            Slot("F7", { spells = { "Find Minerals" } }),
+            Slot("F8", { spells = { "Find Herbs" } }),
         },
         specs = {
             ASSASSINATION = {
@@ -465,6 +481,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("F5", { spells = { "Arcane Brilliance" } }),
             Slot("F6", { spells = { "Tailoring" } }),
             Slot("F7", { spells = { "Find Herbs" } }),
+            Slot("F8", { spells = { "Find Minerals" } }),
         },
         specs = {
             ARCANE = {
@@ -598,7 +615,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("F5", { spells = { "Thorns" } }),
             Slot("F6", { spells = { "Gift of the Wild" } }),
             Slot("F7", { spells = { "Find Minerals" } }),
-            Slot("F8", { spells = { "Fishing" } }),
+            Slot("F8", { spells = { "Find Herbs" } }),
         },
         specs = {
             RESTORATION = {
@@ -669,7 +686,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("F5", { spells = { "Bloodrage" } }),
             Slot("F6", { spells = { "Recklessness", "Retaliation" } }),
             Slot("F7", { spells = { "Find Minerals" } }),
-            Slot("F8", { spells = { "Find Herbs", "Skinning" } }),
+            Slot("F8", { spells = { "Find Herbs" } }),
         },
         specs = {
             FURY = {
@@ -739,7 +756,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("F5", { spells = { "Tame Beast" } }),
             Slot("F6", { spells = { "Frost Trap" } }),
             Slot("F7", { spells = { "Track Hidden", "Find Minerals" } }),
-            Slot("F8", { spells = { "Fishing" } }),
+            Slot("F8", { spells = { "Find Herbs" } }),
         },
         specs = {
             BEAST_MASTERY = {
@@ -811,7 +828,7 @@ ns.CLASS_BLUEPRINTS = {
             Slot("F5", { spells = { "Power Word: Fortitude" } }),
             Slot("F6", { spells = { "Divine Spirit" } }),
             Slot("F7", { spells = { "Shadow Protection" } }),
-            Slot("F8", { spells = { "Find Herbs" } }),
+            Slot("F8", { spells = { "Find Herbs", "Find Minerals" } }),
         },
         specs = {
             DISCIPLINE = {

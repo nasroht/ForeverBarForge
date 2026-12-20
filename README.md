@@ -24,7 +24,7 @@ For example, `N2` is the interrupt key across classes, while `N7` is reserved fo
 6. Run `/fam scan` to review the proposed layout before applying it.
 7. Run `/fam` to create/update macros and apply the layout.
 
-The addon's TOC declares interface `16001` and version `3.2.4` for WoW Forever.
+The addon's TOC declares interface `16001` and version `3.3.5` for WoW Forever.
 
 ## Commands
 
@@ -48,6 +48,7 @@ Commands can be entered as `/fam <command>` or `/loadmacros <command>`.
 | `/fam spec <SPEC>` | Pin a specialization for this character. |
 | `/fam spec auto` | Return to automatic specialization detection. |
 | `/fam clean` | Remove unlearned pack macros from static bars; custom macros are not targeted. |
+| `/fam reclaim` | Promote/remove this class's General overflow macros (e.g. `PAL_*`) into the Character tab when space is available. |
 | `/fam autopush` | Show the current auto-push setting and enforcement status. |
 | `/fam autopush off` | Enforce `autoPushSpellToActionBar = 0`. |
 | `/fam autopush on` | Disable enforcement and set the CVar to `1`. |
@@ -65,7 +66,8 @@ Commands can be entered as `/fam <command>` or `/loadmacros <command>`.
 - **Protected keys:** use `/fam protect <token>` for a slot that should remain under manual control.
 - **Static slots only:** the loader targets slots `1-72` and `145-180`; bonus/unused slots `73-144` are excluded.
 - **Spell availability:** learned-spell checks and fallback choices adapt layouts to the character's spellbook.
-- **Saved settings:** key/slot overrides are account-wide; protected keys and specialization overrides are per character. Managed profiles and macro-ownership metadata are also stored in `ForeverAltsMacrosDB`.
+- **Saved settings:** key/slot overrides are account-wide; protected keys and specialization overrides are per character. Managed profiles and macro-ownership metadata are also stored in `ForeverAltsMacrosDB`. Built-in bar presets (`builtin:bars:3x12`, `builtin:bars:4x12`) are exposed via `ListProfiles("bars")`.
+- **Fixed utility slots:** `25` (`Auto` macro), `26`/`27` (deduplicated `Find Herbs` / `Find Minerals`), `38` (Dwarf `Find Treasure`), and `39` (`Random Pet` macro). Slot `27` is only cleared if it currently holds a tracking spell.
 - **Optional integrations:** Autopilot-related entries are part of the blueprint; the external consumable addon is not bundled here.
 
 ## Service API for UI integrations

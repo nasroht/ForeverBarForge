@@ -2,7 +2,7 @@
 ## Title: ForeverAltsMacros
 ## Notes: Role-driven 4-layer static-bar builder & macro manager for the 9-Class WoW: Forever blueprint (/loadmacros, /fam)
 ## Author: nasroht
-## Version: 3.2.4
+## Version: 3.3.5
 ## SavedVariables: ForeverAltsMacrosDB
 
 ClassData.lua
