@@ -2,7 +2,7 @@
 
 ForeverAltsMacros builds a consistent action-bar layout across your World of Warcraft Forever characters. It maps class and specialization abilities to stable, role-based keys, so a key keeps the same purpose even when the ability changes between characters.
 
-For example, `N2` is the interrupt key across classes, while `N7` is reserved for a major defensive. Class and specialization blueprints determine which ability or macro fills each role.
+For example, `N2` is the interrupt key across classes, while `N7` is reserved for a major defensive. Cross-class muscle-memory role slots (such as `|` for Taunt/Stealth/threat drops, `X` for mobility, `N4` for dispels, `N6` for external/burst cooldowns, and the offensive rotation cluster) are a strict priority across all 9 classes — slots without a matching class ability stay empty rather than being repurposed.
 
 ## Features
 
@@ -24,7 +24,7 @@ For example, `N2` is the interrupt key across classes, while `N7` is reserved fo
 6. Run `/fam scan` to review the proposed layout before applying it.
 7. Run `/fam` to create/update macros and apply the layout.
 
-The addon's TOC declares interface `16001` and version `3.3.5` for WoW Forever.
+The addon's TOC declares interface `16001` and version `3.4.0` for WoW Forever.
 
 ## Commands
 

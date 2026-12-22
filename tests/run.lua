@@ -162,8 +162,24 @@ check(macroBodyContains("Wand Shoot", "[equipped:Wands] !Shoot")
     -- Mage
     check(firstSpell(findSlot(bps.MAGE, "C")) == "Mana Shield", "Mage C holds Mana Shield")
     check(firstSpell(findSlot(bps.MAGE, "SV")) == "Conjure Food", "Mage SV holds Conjure Food")
-    check(findSlot(bps.MAGE, "|") == nil, "Mage | is freed")
+    check(findSlot(bps.MAGE, "|") == nil, "Mage | stays empty to preserve Taunt/Stealth/Fade muscle memory")
     check(macroName(findSlot(bps.MAGE, "X")) == "Blink", "Mage X stays Blink")
+    local function hasSpell(slot, name)
+        for _, sp in ipairs(slot and slot.spells or {}) do
+            if sp == name then return true end
+        end
+        return false
+    end
+    check(hasSpell(findSlot(bps.MAGE, "E"), "Fireball"), "Mage E fallback includes Fireball")
+    check(hasSpell(findSlot(bps.MAGE, "SE"), "Frostfire Bolt") and hasSpell(findSlot(bps.MAGE, "SE"), "Scorch"),
+        "Mage SE fallbacks include Frostfire Bolt and Scorch")
+    local fireSESlot, firePipeSlot
+    for _, slot in ipairs(bps.MAGE.specs.FIRE.slots) do
+        if slot.key == "SE" then fireSESlot = slot end
+        if slot.key == "|" then firePipeSlot = slot end
+    end
+    check(firstSpell(fireSESlot) == "Frostbolt" and firePipeSlot == nil,
+        "Mage Fire puts Frostbolt backup on SE and leaves | empty")
 
     -- Warlock
     check(firstSpell(findSlot(bps.WARLOCK, "C")) == "Life Tap", "Warlock C holds Life Tap")
@@ -565,6 +581,17 @@ check(rosterCapacity.totalDemand > rosterCapacity.totalCapacity and #rosterCapac
 local matrixReport = namespace.API.GetMatrixReport()
 check(type(matrixReport.findings) == "table" and type(matrixReport.summary) == "table",
     "matrix query returns structured audit data without chat parsing")
+;(function()
+    local mageDupCount = 0
+    for _, finding in ipairs(matrixReport.findings or {}) do
+        local code = tostring(finding.code or "")
+        local msg = tostring(finding.message or "")
+        if code:find("DUPLICATE_SPELL", 1, true) and msg:find("MAGE", 1, true) then
+            mageDupCount = mageDupCount + 1
+        end
+    end
+    check(mageDupCount == 0, "Mage has zero DUPLICATE_SPELL findings in matrix report")
+end)()
 local absentRollback = namespace.API.GetRollbackInfo(migrationCharKey)
 check(not absentRollback.available and absentRollback.fingerprint == nil,
     "rollback query reports unavailable snapshots explicitly")
